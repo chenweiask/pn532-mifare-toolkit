@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """门禁卡工具 - local backend (stdlib only)."""
 import atexit, json, os, re, shutil, signal, subprocess, sys, threading, time, traceback
+import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -583,6 +584,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(500, {'error': str(e)})
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def server_bind(self):
+        # HTTP 的 server_bind 会调 socket.getfqdn() 做反查，在没有反解的机器上
+        # 能卡住十几秒（启动看起来像挂了）。本地工具不需要这个名字，直接跳过。
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = '127.0.0.1', self.server_address[1]
+
+
 def free_port(start=8765):
     import socket
     for port in range(start, start + 30):
@@ -600,7 +611,7 @@ def free_port(start=8765):
 def main():
     port = free_port(int(os.environ.get('NFC_PORT') or 8765))
     url = 'http://127.0.0.1:%d' % port
-    srv = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    srv = Server(('127.0.0.1', port), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     portfile = os.path.join(BASE, '.port')
 

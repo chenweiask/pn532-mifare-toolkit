@@ -19,7 +19,7 @@ jobs:
       - name: 后端能起来并回应 /api/ping
         run: |
           NFC_NO_GUI=1 python3 app.py > /tmp/app.log 2>&1 &
-          for i in $(seq 1 50); do sleep 0.2; [ -f .port ] && break; done
+          for i in $(seq 1 100); do sleep 0.2; [ -f .port ] && break; done
           echo "--- 后端日志 ---"; cat /tmp/app.log
           echo "--- 目录 ---"; ls -a | head
           PORT=$(cat .port)

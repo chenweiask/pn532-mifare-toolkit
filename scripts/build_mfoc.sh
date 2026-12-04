@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 从源码编译 mfoc 到 <repo>/bin/mfoc（Homebrew / 多数发行版都不打包它）。
-# 只用 clang/gcc + libnfc，不需要 autotools：源码包里没有 configure。
+# 从源码编译 mfoc 到 <repo>/bin/mfoc（Homebrew 不打包它）。
+# 只用 clang + libnfc，不需要 autotools：源码包里没有 configure。
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VER="${MFOC_VERSION:-0.10.7}"
@@ -21,11 +21,11 @@ rm -rf "$SRC"; tar xzf "$TAR" -C "$WORK"
 # 源码缺 autotools 生成的 config.h，mfoc 只用到 PACKAGE_VERSION 一个符号
 printf '#define PACKAGE_VERSION "%s"\n' "$VER" > "$SRC/config.h"
 
-case "$(uname -s)" in
-  Darwin) PREFIX="$(brew --prefix 2>/dev/null || echo /usr/local)"; CC="${CC:-clang}"
-          INC="-I$PREFIX/include"; LIB="-L$PREFIX/lib" ;;
-  *)      CC="${CC:-cc}"; INC=""; LIB="" ;;
-esac
+command -v brew >/dev/null || { echo "需要 Homebrew"; exit 1; }
+PREFIX="$(brew --prefix)"
+CC="${CC:-clang}"
+INC="-I$PREFIX/include"
+LIB="-L$PREFIX/lib"
 
 echo "== 编译 =="
 ( cd "$SRC" && "$CC" -O2 -I. $INC -o "$ROOT/bin/mfoc" \

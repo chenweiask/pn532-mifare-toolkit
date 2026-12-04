@@ -1,8 +1,8 @@
 # PN532 / MIFARE card toolkit (native macOS app)
 
 Read, crack, back up and clone 13.56 MHz MIFARE Classic access cards with a $5 PN532
-module and a $1 USB-TTL adapter. Native window, double-click to run, no Windows
-vendor software, no third-party driver install.
+module and a $1 USB-TTL adapter. Native window, double-click to run, no third-party
+driver install.
 
 [中文](README.md) · [Wiring](docs/hardware.md) · [Drivers](docs/macos-driver.md) ·
 [How it works](docs/how-it-works.md) · [Troubleshooting](docs/troubleshooting.md)
@@ -63,16 +63,18 @@ Manual equivalent: `brew install libnfc mfcuk && bash scripts/build_mfoc.sh`
 
 Dumps and key sidecars live in `dumps/`, temporary reads in `tmp/`.
 
-## macOS driver: nothing to install
+## Platform
 
-macOS 14+ ships `com.apple.DriverKit-AppleUSBPLCOM`, a user-space DriverKit driver for
-PL2303 that also binds clone chips. Use `/dev/cu.*` (not `/dev/tty.*`), and never
-hardcode the node name — it changes after a replug, which is why the tool re-globs the
-device before every operation. Do **not** install the App Store "PL2303 Serial" package
-on a recent macOS. Details: [docs/macos-driver.md](docs/macos-driver.md).
+macOS 14+ on Apple Silicon or Intel. The `.app` shell is a native WKWebView window;
+the only host requirement is the system Python 3 plus Xcode Command Line Tools.
 
-Linux works too (`/dev/ttyUSB0`, add your user to `dialout`; the file-dialog features are
-macOS-only). Windows is not supported — `pn532.py` is termios-based.
+## Driver: nothing to install
+
+macOS ships `com.apple.DriverKit-AppleUSBPLCOM`, a user-space DriverKit driver for PL2303
+that also binds clone chips. Use `/dev/cu.*` (not `/dev/tty.*`), and never hardcode the
+node name — it changes after a replug, which is why the tool re-globs the device before
+every operation. Do **not** install the App Store "PL2303 Serial" package on a recent
+macOS.
 
 ## Why a hand-written driver
 

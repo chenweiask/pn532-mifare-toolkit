@@ -1,8 +1,7 @@
 # PN532 / MIFARE 门禁卡工具（macOS 原生 App）
 
 用一块 25 块钱的 PN532 模块 + 一块 USB-TTL 转接板，在 Mac 上读取、破解、备份、复制
-13.56 MHz 门禁卡（MIFARE Classic 1K/4K）。带原生窗口界面，双击即用，不需要 Windows
-上位机，不需要装任何第三方驱动。
+13.56 MHz 门禁卡（MIFARE Classic 1K/4K）。带原生窗口界面，双击即用，不需要装任何第三方驱动。
 
 [English](README.en.md) · [硬件接线](docs/hardware.md) · [驱动说明](docs/macos-driver.md) ·
 [原理](docs/how-it-works.md) · [排查手册](docs/troubleshooting.md)
@@ -63,17 +62,10 @@ brew install libnfc mfcuk && bash scripts/build_mfoc.sh
 
 数据放在仓库目录下：`dumps/` 存 dump 和密钥 json，`tmp/` 存临时读卡结果。
 
-## Linux
+## 平台
 
-`app.py` 和 `pn532.py` 在 Linux 上可用（串口是 `/dev/ttyUSB0`，记得加 `dialout` 组）：
-
-```bash
-sudo apt install libnfc-bin libnfc-dev mfoc mfcuk
-python3 tools/probe.py && python3 app.py
-```
-
-「另存为 / 导入」用的是 macOS 的 osascript，Linux 上不可用——把文件直接放进 `dumps/`。
-`.app` 打包是 macOS 专用。Windows 不支持（见 [docs/macos-driver.md](docs/macos-driver.md)）。
+macOS 14 及以上（Apple Silicon / Intel 都行）。原生 `.app` 外壳用 WKWebView，
+宿主机只需要系统自带的 Python 3 和 Xcode Command Line Tools。
 
 ## 为什么自己写驱动
 

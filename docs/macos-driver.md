@@ -1,7 +1,7 @@
-# 驱动说明（macOS / Linux / Windows）
+# 驱动说明（macOS）
 
-结论先说：**这套硬件在 macOS 上不需要安装任何第三方驱动**，在 Linux 上也不需要
-（内核自带），只有 Windows 需要一个常见串口驱动。仓库里没有、也不应该有自研内核驱动。
+结论先说：**这套硬件在 macOS 上不需要安装任何第三方驱动**，系统自带的串口驱动直接认。
+仓库里没有、也不应该有自研内核驱动。
 
 ## macOS：系统自带 DriverKit 串口驱动
 
@@ -45,28 +45,7 @@ PL2303 克隆片在这套系统上能跑，但**硬件质量差**：连续几轮
 或者 CH340（`/dev/cu.wchusbserial*`）/ CP2102（`/dev/cu.SLAB_USBtoUART*`）。
 本工具三个都认。
 
-## Linux
+## 关于卖家给的「上位机」
 
-内核自带 `pl2303` / `ch341` / `ftdi_sio` / `cp210x` 驱动，插上就是 `/dev/ttyUSB0`。
-唯一要处理的是权限：
-
-```bash
-sudo usermod -aG dialout "$USER"   # 重新登录生效
-# 或者临时：sudo chmod 666 /dev/ttyUSB0
-```
-
-装依赖：`bash scripts/install_deps.sh`（Debian/Ubuntu 走 apt）。
-
-界面部分：`app.py` 在 Linux 上也能跑（浏览器打开 http://127.0.0.1:PORT），
-但「另存为 / 导入文件」用的是 macOS 的 `osascript` 对话框，Linux 上会提示不可用——
-直接把文件放进 `dumps/` 目录即可。`.app` 打包脚本是 macOS 专用的。
-
-## Windows
-
-本工具**不支持 Windows**：`pn532.py` 基于 termios，`app.py` 的对话框用 osascript，
-两者都是 POSIX 的。Windows 上如果只想用 libnfc 那部分，需要自己按
-`pn532_uart:COM3:115200` 配 libnfc，并且装 PL2303/CH340 的官方驱动。
-
-顺带一提：淘宝卖家给的「上位机」Windows 程序通常就是个 libnfc GUI
-（文件夹里能找到 `nfc-list.exe`、`mfoc.exe`、`libnfc.dll`），
-认出来之后就没必要再用了，直接用本仓库的原生实现。
+淘宝卖家通常还会给一个读卡软件，那东西是个封装好的 libnfc GUI，功能比本工具少，
+还要另外装一套环境。识别出来之后就没必要管它了，直接用本仓库的原生实现。

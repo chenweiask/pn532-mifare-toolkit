@@ -5,7 +5,7 @@
 Speaks the PN532 HSU frame protocol directly over a USB-TTL adapter, so no
 libnfc / pyserial / compiled extension is needed to talk to the module.
 
-POSIX only (macOS + Linux): it uses termios. Windows is not supported.
+macOS only: talks to the adapter through termios.
 """
 import os, time, select, termios
 
@@ -16,13 +16,12 @@ DEFAULT_DEV = os.environ.get('NFC_DEVICE') or None
 def find_device():
     """Return the first plausible USB-serial device node, or None.
 
-    macOS exposes adapters as /dev/cu.*, Linux as /dev/ttyUSB* or /dev/ttyACM*.
-    Never hardcode the node name: it changes after a replug.
+    Adapters show up as /dev/cu.*. Never hardcode the node name: it changes after a
+    replug, so resolve it per operation.
     """
     import glob
     pats = ['/dev/cu.usbserial*', '/dev/cu.PL2303*', '/dev/cu.wchusbserial*',
-            '/dev/cu.SLAB_USBtoUART*', '/dev/cu.usbmodem*',
-            '/dev/ttyUSB*', '/dev/ttyACM*']
+            '/dev/cu.SLAB_USBtoUART*', '/dev/cu.usbmodem*']
     out = []
     for p in pats:
         for c in glob.glob(p):
@@ -58,7 +57,7 @@ class PN532:
         dev = dev or DEFAULT_DEV or find_device()
         if not dev:
             raise RuntimeError('没有找到 USB 串口设备：读卡器没插好，或系统还没枚举出来'
-                               '（可用 NFC_DEVICE=/dev/ttyUSB0 手动指定）')
+                               '（可用 NFC_DEVICE=/dev/cu.usbserial-110 手动指定）')
         self.dev, self.verbose = dev, verbose
         self.fd = os.open(dev, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
         a = termios.tcgetattr(self.fd)

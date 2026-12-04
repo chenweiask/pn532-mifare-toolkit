@@ -1,36 +1,20 @@
 #!/usr/bin/env bash
-# 安装/编译本工具依赖：libnfc、mfcuk、mfoc。
-# macOS: 需要 Homebrew；Linux(Debian/Ubuntu): 需要 apt。
+# 安装/编译本工具依赖：libnfc、mfcuk、mfoc（macOS，需要 Homebrew）。
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-echo "== 平台检测 =="
-case "$(uname -s)" in
-  Darwin)
-    command -v brew >/dev/null || { echo "缺少 Homebrew: https://brew.sh"; exit 1; }
-    echo "macOS + Homebrew $(brew --version | head -1)"
-    brew list libnfc >/dev/null 2>&1 || brew install libnfc
-    brew list mfcuk  >/dev/null 2>&1 || brew install mfcuk
-    ;;
-  Linux)
-    if command -v apt-get >/dev/null; then
-      sudo apt-get update -qq
-      sudo apt-get install -y libnfc-bin libnfc-dev mfoc mfcuk
-    else
-      echo "非 apt 系统，请自行安装 libnfc-bin / libnfc-dev / mfoc / mfcuk"
-    fi
-    ;;
-  *)
-    echo "不支持的系统: $(uname -s)"; exit 1
-    ;;
-esac
+if [ "$(uname -s)" != "Darwin" ]; then
+  echo "本工具面向 macOS，其他系统未做适配。"; exit 1
+fi
+command -v brew >/dev/null || { echo "缺少 Homebrew: https://brew.sh"; exit 1; }
+echo "macOS + Homebrew $(brew --version | head -1)"
+
+echo "== 安装 libnfc / mfcuk =="
+brew list libnfc >/dev/null 2>&1 || brew install libnfc
+brew list mfcuk  >/dev/null 2>&1 || brew install mfcuk
 
 echo "== 编译 mfoc（Homebrew 没有打包，用源码编到 $ROOT/bin/mfoc）=="
-if command -v mfoc >/dev/null 2>&1 && [ "$(uname -s)" = "Linux" ]; then
-  echo "已用系统包安装的 mfoc: $(command -v mfoc)"
-else
-  bash "$ROOT/scripts/build_mfoc.sh"
-fi
+bash "$ROOT/scripts/build_mfoc.sh"
 
 echo "== 自检 =="
 for t in nfc-list mfcuk; do
@@ -38,8 +22,6 @@ for t in nfc-list mfcuk; do
 done
 if [ -x "$ROOT/bin/mfoc" ]; then
   echo "  [ok] mfoc -> $ROOT/bin/mfoc"
-elif command -v mfoc >/dev/null; then
-  echo "  [ok] mfoc -> $(command -v mfoc)"
 else
   echo "  [!!] mfoc 未就绪"
 fi

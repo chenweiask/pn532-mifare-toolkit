@@ -1,7 +1,7 @@
 # 硬件与接线 / Hardware & wiring
 
 这套工具用的是最便宜的方案：一块 PN532 模块 + 一块 USB-TTL 转接小板，
-总成本约 30–50 元。不需要专用读卡器，不需要 Windows。
+总成本约 30–50 元。不需要专用读卡器。
 
 ## 采购清单 / Bill of materials
 
@@ -13,12 +13,12 @@
 | USB-C 转 USB-A 转接头 | 仅 MacBook 需要（必须是数据转接，不能只供电） | ~15 元 |
 | M1 魔术卡（可选） | 要复制门禁卡才需要：**必须是 CUID/FUID 可写 UID 的卡**，普通空白 M1 写不了 block 0 | ~3 元/张 |
 
-不需要买：任何「门禁卡复制机」成品、Windows 上位机、专用驱动光盘。
+不需要买：任何「门禁卡复制机」成品、专用驱动光盘、第三方驱动。
 
 ## 接线 / Wiring
 
 ```
-   Mac / PC                     USB-TTL 小板                PN532 红板
+   Mac                          USB-TTL 小板                PN532 红板
  ┌─────────┐                  ┌──────────────┐            ┌──────────────┐
  │  USB-A  ├──────────────────┤ USB-A 插头    │            │              │
  │  端口    │                  │              │            │   PN532 芯片 │
@@ -50,8 +50,7 @@
 1. 先把 4 根线接好，检查 VCC/GND 没有接反。
 2. 再把 USB-TTL 插到电脑。模块电源灯（红色 LED）亮。
 3. 电脑上出现串口设备节点：
-   - macOS：`ls /dev/cu.usbserial*`（PL2303）、`/dev/cu.wchusbserial*`（CH340）、`/dev/cu.SLAB_USBtoUART*`（CP2102）
-   - Linux：`ls /dev/ttyUSB*` / `ls /dev/ttyACM*`
+   `ls /dev/cu.usbserial*`（PL2303）、`/dev/cu.wchusbserial*`（CH340）、`/dev/cu.SLAB_USBtoUART*`（CP2102）
 4. `python3 tools/probe.py` 应该打印 `PN532 v1.6 (IC 0x32)`。
 
 ## 卡片与线圈

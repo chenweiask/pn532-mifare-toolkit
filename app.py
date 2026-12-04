@@ -521,7 +521,7 @@ class Handler(BaseHTTPRequestHandler):
             b = self._body()
             if p in ('/api/saveas', '/api/import') and not HAS_OSASCRIPT:
                 return self._send(200, {'ok': False, 'error':
-                    '文件对话框只支持 macOS；Linux 上请直接把文件放进 dumps/ 目录'})
+                    '文件对话框不可用（本工具只支持 macOS）'})
             if p == '/api/ping':
                 return self._send(200, {'ok': True, 'pid': os.getpid()})
             if p == '/api/saveas':

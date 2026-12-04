@@ -4,7 +4,7 @@
 
 用法:
   python3 tools/probe.py              # 自动找串口
-  python3 tools/probe.py /dev/ttyUSB0 # 指定串口
+  python3 tools/probe.py /dev/cu.usbserial-110   # 指定串口
   NFC_DEVICE=/dev/cu.usbserial-110 python3 tools/probe.py
 
 先证明「模块活了」再查「卡在不在」，两步分开报，避免把接线问题误判成卡片问题。

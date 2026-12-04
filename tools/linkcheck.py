@@ -7,7 +7,7 @@
 import os, sys, time, select, termios, glob
 
 DEV_PATS = ['/dev/cu.usbserial*', '/dev/cu.PL2303*', '/dev/cu.wchusbserial*',
-            '/dev/cu.usbmodem*', '/dev/ttyUSB*', '/dev/ttyACM*']
+            '/dev/cu.usbmodem*']
 
 def find_device():
     out = []

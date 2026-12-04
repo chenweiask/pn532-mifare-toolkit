@@ -566,8 +566,14 @@ def do_write(params):
         ' '.join('%02X' % b for b in uid_src), ' '.join('%02X' % b for b in uid_now)))
     if not uid_ok:
         log('UID 没写进去：这张不是魔术卡（普通卡 block 0 只读），门禁若校验 UID 就刷不开')
-    return {'verified': same, 'uid_wrote': uid_ok, 'card': card,
-            'diff_blocks': diffs[:24]}
+    res = {'verified': same, 'uid_wrote': uid_ok, 'card': card,
+           'diff_blocks': diffs[:24]}
+    for junk in (chk, vkf, os.path.join(DUMPS, '_probe.mfd'), tmp):
+        try:
+            os.remove(junk)
+        except OSError:
+            pass
+    return res
 
 
 

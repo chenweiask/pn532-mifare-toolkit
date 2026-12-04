@@ -83,6 +83,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         NSApp.activate(ignoringOtherApps: true)
         web.load(URLRequest(url: base))
 
+        // 窗口失去焦点时，把三个圆点刷成灰色（macOS 标准行为：非活动窗口的交通灯不带颜色）
+        for (name, active) in [(NSWindow.didBecomeKeyNotification, true),
+                               (NSWindow.didResignKeyNotification, false)] {
+            NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                self?.web.evaluateJavaScript("document.body.classList.toggle('inactive', \(!active))")
+            }
+        }
+
         timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.checkServer()
         }

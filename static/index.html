@@ -26,6 +26,9 @@ button{font-family:inherit}
 .light.close{background:#ff5f57}
 .light.min{background:#febc2e}
 .light.zoom{background:#28c840}
+/* 窗口不是活动窗口时，三色球统一变灰（跟随 macOS 交通灯规范） */
+body.inactive .light{background:#4a4d52;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.3)}
+body.inactive .light:hover{filter:none}
 .logo{width:24px;height:24px;border-radius:7px;background:linear-gradient(135deg,#3b82f6,#22d3ee);
   display:flex;align-items:center;justify-content:center;font-size:14px}
 .title{font-size:15px;font-weight:600;letter-spacing:.3px}

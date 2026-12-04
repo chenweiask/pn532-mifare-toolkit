@@ -387,6 +387,10 @@ def do_write(params):
     # 目标卡不一定是空白卡：写过的卡密钥已被改成厂商密钥，出厂密钥认证不过。
     # 先用出厂密钥探测，不行再拿源 dump 的密钥试——两条覆盖空白卡和已写卡。
     probe = os.path.join(DUMPS, '_probe.mfd')
+    # 写卡阶段同样拿不到细粒度事件：nfc-mfclassic 的逐块进度条是同一个行内输出，
+    # 按上次同类卡的实测耗时推进，命中关键节点时再用真实值兜底。
+    t_w = time.time()
+    threading.Thread(target=advance, args=(5, 68, _expected('write_%d' % size, 15.0)), daemon=True).start()
     kf, kf_label = None, None
     for label, cand in (('出厂密钥 FFFFFFFFFFFF', ensure_blank_keys()),
                         ('源卡密钥', tmp)):
@@ -394,6 +398,8 @@ def do_write(params):
         rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand, 'f'], timeout=240)
         if rc_p == 0 and os.path.exists(probe) and os.path.getsize(probe) >= 1024:
             kf, kf_label = cand, label
+            with LOCK:
+                JOB['progress'] = max(JOB['progress'], 25)
             log('  认证通过（%s）' % label)
             break
         log('  这套密钥用不上，换下一套')
@@ -411,13 +417,16 @@ def do_write(params):
         f.write('\n'.join(lines))
     if rc != 0:
         raise RuntimeError('写卡失败，看看日志里的错误（常见原因：不是魔术卡 / 密钥不是出厂值）')
-    log('写卡完成，请拿卡去门禁上试')
-
+    _record('write_%d' % size, time.time() - t_w)
     with LOCK:
         JOB['progress'] = 70
+    log('写卡完成（用时 %.0f 秒），请拿卡去门禁上试' % (time.time() - t_w))
     # verify by reading back with default keys
     chk = os.path.join(DUMPS, '_verify.mfd')
+    t_v = time.time()
+    threading.Thread(target=advance, args=(70, 97, _expected('verify', 25.0)), daemon=True).start()
     run_tool([MFOC, '-O', chk, '-P', '30'], timeout=600)
+    _record('verify', time.time() - t_v)
     ver = None
     if os.path.exists(chk):
         ver = open(chk, 'rb').read()[:size]
@@ -467,15 +476,18 @@ def do_format(params):
         raise RuntimeError('这张卡的密钥试不出来，无法格式化（可能不是 M1 卡，或密钥未知）')
     log('使用 %s 的密钥开始抹除' % kf_label)
 
+    t_f = time.time()
+    threading.Thread(target=advance, args=(5, 88, _expected('format_%d' % size, 25.0)), daemon=True).start()
     for i, kt in enumerate(('A', 'B'), 1):
         log('第 %d/3 遍：format Key %s ...' % (i, kt))
         rc, lines = run_tool([MFCLASSIC, 'f', kt, 'u', zero, kf, 'f'], timeout=600)
         log('  返回码 %d' % rc)
         with LOCK:
-            JOB['progress'] = 35 * i
+            JOB['progress'] = max(JOB['progress'], 35 * i)
     log('第 3/3 遍：用出厂密钥补扫 ...')
     run_tool([MFCLASSIC, 'f', 'A', 'u', zero, blank, 'f'], timeout=600)
 
+    _record('format_%d' % size, time.time() - t_f)
     with LOCK:
         JOB['progress'] = 90
     log('回读验证 ...')

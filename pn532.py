@@ -9,7 +9,7 @@ macOS only: talks to the adapter through termios.
 """
 import os, time, select, termios
 
-# Set NFC_DEVICE=/dev/ttyUSB0 to skip auto-detection.
+# Set NFC_DEVICE=/dev/cu.usbserial-110 to skip auto-detection.
 DEFAULT_DEV = os.environ.get('NFC_DEVICE') or None
 
 

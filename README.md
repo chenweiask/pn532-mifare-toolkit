@@ -1,0 +1,128 @@
+# PN532 / MIFARE 门禁卡工具（macOS 原生 App）
+
+用一块 25 块钱的 PN532 模块 + 一块 USB-TTL 转接板，在 Mac 上读取、破解、备份、复制
+13.56 MHz 门禁卡（MIFARE Classic 1K/4K）。带原生窗口界面，双击即用，不需要 Windows
+上位机，不需要装任何第三方驱动。
+
+[English](README.en.md) · [硬件接线](docs/hardware.md) · [驱动说明](docs/macos-driver.md) ·
+[原理](docs/how-it-works.md) · [排查手册](docs/troubleshooting.md)
+
+![界面](docs/screenshot.png)
+
+## 能做什么
+
+- 识别卡片：UID / ATQA / SAK / 卡型，并当场判断「这张卡能不能搞」
+- 读卡与破解：默认密钥表 + 嵌套攻击，支持混合密钥卡（前 8 扇区出厂密钥、后面厂商密钥）
+- 界面里逐扇区看 Key A / Key B / 认证状态，十六进制查看器看块内容
+- 把 dump 写到 **CUID/FUID 魔术卡**（连 block 0 的 UID 一起写），写完自动读回比对
+- 导出 / 导入 dump，密钥表单独存成 `.json`（MIFARE 不会把密钥读出来，只能从攻击过程里抓）
+- 打包成 `~/Applications/门禁卡工具.app`，原生 WKWebView 窗口 + 本地 Python 后端
+
+## 硬件
+
+| 部件 | 说明 |
+|---|---|
+| PN532 V3 模块（红板） | 13.56 MHz，板载天线，DIP 开关拨到 HSU（两位 OFF） |
+| USB-TTL 转接板 | PL2303 / CH340 / CP2102 / FTDI 都行，**FTDI 最稳** |
+| 杜邦线 ×4 | VCC / GND / TX / RX（TX-RX 交叉） |
+| CUID 魔术卡（可选） | 要复制才需要；普通空白 M1 写不了 UID |
+
+```
+Mac ──USB──> USB-TTL(PL2303) ──VCC/GND/TX/RX──> PN532 红板 ──> 13.56MHz 线圈
+                                 TX ↔ RX 交叉
+```
+
+完整接线图、采购清单和坑在 [docs/hardware.md](docs/hardware.md)。
+
+## 快速开始（macOS）
+
+```bash
+git clone https://github.com/chenweiask/pn532-mifare-toolkit.git
+cd pn532-mifare-toolkit
+
+bash scripts/install_deps.sh      # brew 装 libnfc + mfcuk，源码编 mfoc 到 bin/
+python3 tools/probe.py            # 应输出 PN532 v1.6 (IC 0x32) + 卡的 UID
+python3 app.py                    # 起界面，浏览器自动打开
+bash scripts/build_app.sh         # 或者打包成 .app 双击用
+```
+
+`install_deps.sh` 会做三件事：装 `libnfc`、装 `mfcuk`、从源码编译 `mfoc`
+（Homebrew 不打包 mfoc）。不想跑脚本就手动：
+
+```bash
+brew install libnfc mfcuk && bash scripts/build_mfoc.sh
+```
+
+## 用法
+
+1. 插好读卡器，双击 App。右上角显示「设备已连接」+ 固件版本。
+2. 把卡平放在线圈上，点「扫描」——显示 UID / SAK 之后才继续。
+3. 点「读取并破解」。默认密钥表先过一遍，失败再走嵌套攻击；进度和日志实时刷。
+4. 读完后左边列出每个扇区的 Key A / Key B / 状态，点扇区看块内容。
+5. 复制：把 CUID 魔术卡放上去，选一个 dump，点「写入」。写完自动读回逐块比对。
+
+数据放在仓库目录下：`dumps/` 存 dump 和密钥 json，`tmp/` 存临时读卡结果。
+
+## Linux
+
+`app.py` 和 `pn532.py` 在 Linux 上可用（串口是 `/dev/ttyUSB0`，记得加 `dialout` 组）：
+
+```bash
+sudo apt install libnfc-bin libnfc-dev mfoc mfcuk
+python3 tools/probe.py && python3 app.py
+```
+
+「另存为 / 导入」用的是 macOS 的 osascript，Linux 上不可用——把文件直接放进 `dumps/`。
+`.app` 打包是 macOS 专用。Windows 不支持（见 [docs/macos-driver.md](docs/macos-driver.md)）。
+
+## 为什么自己写驱动
+
+`pn532.py` 是纯标准库的 PN532 HSU 帧实现（不依赖 pyserial/libnfc），只负责
+**设备自检、找卡、识卡**这几件轻活；真正的认证/读块/写块交给 libnfc + mfoc。
+原因很实在：PN532 的 `InDataExchange` 在这些模块上做 MIFARE 认证会静默失败，
+手搓 Crypto1 认证层只会得到「逻辑正确但永远不通」的代码。细节和两个致命坑
+（HSU 唤醒必须和第一条命令同一个 write、SAMConfiguration 必须先发）在
+[docs/how-it-works.md](docs/how-it-works.md)。
+
+## 做不到的
+
+| 卡型 | 结果 |
+|---|---|
+| MIFARE Classic 1K (SAK 0x08) / 4K (0x18) | 可以读、破解、复制 |
+| Ultralight / NTAG (SAK 0x00) | 没有 Crypto1，本工具不适用 |
+| CPU 卡 / 银行卡 / 部分新版门禁卡 (SAK 0x20) | PN532 打不开，做不到 |
+| 125 kHz ID 卡（EM4100/T5577） | 频段不同，PN532 读不到 |
+
+另外：有些门禁系统校验 UID，普通空白卡写不进 block 0，必须用 CUID/FUID 魔术卡。
+买卡之前先确认这一点，别买错了。
+
+## 目录
+
+```
+app.py              本地 HTTP 后端（stdlib ThreadingHTTPServer，只监听 127.0.0.1）
+pn532.py            PN532 HSU 帧协议 + MIFARE 读块辅助（纯 stdlib，POSIX）
+static/index.html   单文件前端（深色主题，扇区表 + hex 查看器 + 实时日志）
+NFCWindow.swift     原生 WKWebView 窗口（~90 行，不依赖 Chrome）
+nfcblock.c          libnfc 的 C 辅助（按块读写）
+scripts/            install_deps.sh / build_mfoc.sh / build_app.sh
+tools/              probe.py（链路自检）/ linkcheck.py（串口诊断）/ gen_icon.py
+docs/               接线、驱动、原理、排查
+```
+
+## 合法使用
+
+**只用于你自己拥有或已获授权管理的卡片。** 复制别人的门禁卡、破解不属于你的系统，
+在大多数国家和地区都是违法的，本仓库不为此承担任何责任。
+
+仓库里不含任何真实卡片数据、密钥或 dump。门禁卡的扇区密钥属于具体物业系统，
+不要提交到公开仓库。
+
+## 致谢
+
+- [libnfc](https://github.com/nfc-tools/libnfc) — MIFARE 认证与块读写
+- [mfoc](https://github.com/nfc-tools/mfoc) — 嵌套攻击与密钥恢复
+- [mfcuk](https://github.com/nfc-tools/mfcuk) — DarkSide 兜底攻击
+
+## License
+
+MIT

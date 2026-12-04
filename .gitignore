@@ -1,0 +1,17 @@
+# 运行产物：dump、密钥、临时文件、日志——绝不提交
+dumps/
+tmp/
+bin/mfoc
+.port
+server.log
+*.mfd
+*.log
+
+# Python
+__pycache__/
+*.pyc
+
+# 编译中间产物
+build/
+.chrome/
+.DS_Store

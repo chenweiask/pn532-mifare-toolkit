@@ -1,0 +1,632 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""门禁卡工具 - local backend (stdlib only)."""
+import atexit, json, os, re, shutil, signal, subprocess, sys, threading, time, traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pn532
+
+# 仓库目录（可被 NFC_HOME 覆盖）：dumps/ tmp/ bin/ .port 都相对它
+BASE = os.path.abspath(os.environ.get('NFC_HOME') or os.path.dirname(os.path.abspath(__file__)))
+DUMPS = os.path.join(BASE, 'dumps')
+BIN = os.path.join(BASE, 'bin')
+DEV_OVERRIDE = os.environ.get('NFC_DEVICE')
+HAS_OSASCRIPT = sys.platform == 'darwin'
+
+
+def get_dev():
+    if DEV_OVERRIDE:
+        return DEV_OVERRIDE
+    d = pn532.find_device()
+    if not d:
+        raise RuntimeError('没有找到 USB 串口设备：读卡器没插好，或系统还没枚举出来')
+    return d
+os.makedirs(DUMPS, exist_ok=True)
+
+LOCK = threading.Lock()
+JOB = {'id': 0, 'state': 'idle', 'log': [], 'progress': 0, 'result': None, 'error': None,
+       'cancel': False}
+STATE = {'last_dump': None, 'last_keys': {}, 'last_card': None}
+STATUS_CACHE = {'t': 0, 'fw': None}
+
+
+def log(msg):
+    line = time.strftime('%H:%M:%S  ') + str(msg)
+    with LOCK:
+        JOB['log'].append(line)
+        if len(JOB['log']) > 800:
+            del JOB['log'][:-800]
+    print(line, flush=True)
+
+
+def start_job(fn):
+    with LOCK:
+        if JOB['state'] == 'running':
+            return False
+        JOB.update({'id': JOB['id'] + 1, 'state': 'running', 'log': [], 'progress': 0,
+                    'result': None, 'error': None, 'cancel': False})
+    threading.Thread(target=_run, args=(fn,), daemon=True).start()
+    return True
+
+
+def _run(fn):
+    try:
+        res = fn()
+        with LOCK:
+            JOB['result'] = res
+            JOB['state'] = 'done'
+            JOB['progress'] = 100
+    except Exception as e:
+        log('错误: %s' % e)
+        traceback.print_exc()
+        with LOCK:
+            JOB['error'] = str(e)
+            JOB['state'] = 'error'
+
+
+def tool_env():
+    env = dict(os.environ)
+    extra = [os.path.join(os.sep, 'opt', 'homebrew', 'bin'), '/usr/local/bin']
+    env['PATH'] = ':'.join([p for p in extra if os.path.isdir(p)] +
+                           [env.get('PATH', '/usr/bin:/bin')])
+    env['LIBNFC_DEFAULT_DEVICE'] = 'pn532_uart:%s:115200' % get_dev()
+    env['TERM'] = 'dumb'
+    return env
+
+
+def run_tool(cmd, timeout=1800):
+    log('$ ' + ' '.join(os.path.basename(c) if i == 0 else c for i, c in enumerate(cmd)))
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         env=tool_env(), bufsize=1, universal_newlines=True,
+                         errors='replace')
+    deadline = time.time() + timeout
+    lines = []
+    last, dup = None, 0
+    for line in p.stdout:
+        line = line.replace('\r', '\n').strip()
+        if line:
+            lines.append(line)
+            if line == last:
+                dup += 1
+            else:
+                dup, last = 0, line
+            noisy = ('NP_ACTIVATE_FIELD' in line or 'error code=0x08' in line)
+            if not (noisy and dup > 3) and dup <= 2 and not line.startswith('[Key:'):
+                log('  ' + line[:300])
+        if JOB.get('cancel'):
+            p.kill()
+            break
+        if time.time() > deadline:
+            p.kill()
+            log('  (超时，已终止)')
+            break
+    p.wait()
+    return p.returncode, lines
+
+
+def find_key_for_any(keys_map):
+    for s, (k, kt) in sorted(keys_map.items()):
+        return k.hex().upper()
+    return None
+
+
+BLOCK_RE = re.compile(r'^Block\s+(\d+),\s*type\s+([AB]),\s*key\s+([0-9a-fA-F]+)')
+
+
+def _tool(name, *cands):
+    for c in cands:
+        if c and os.path.exists(c):
+            return c
+    w = shutil.which(name)
+    return w or ''
+
+
+MFOC = _tool('mfoc', os.path.join(BIN, 'mfoc'), '/opt/homebrew/bin/mfoc')
+MFCUK = _tool('mfcuk', os.path.join(BIN, 'mfcuk'), '/opt/homebrew/bin/mfcuk')
+MFCLASSIC = _tool('nfc-mfclassic', '/opt/homebrew/bin/nfc-mfclassic', os.path.join(BIN, 'nfc-mfclassic'))
+TMP = os.path.join(BASE, 'tmp')
+os.makedirs(TMP, exist_ok=True)
+
+
+def resolve(name):
+    if not name:
+        raise RuntimeError('没有指定文件')
+    if os.path.isabs(name) and os.path.exists(name):
+        return name
+    base = os.path.basename(name)
+    for d in (TMP, DUMPS):
+        p = os.path.join(d, base)
+        if os.path.exists(p):
+            return p
+    raise RuntimeError('文件不存在: %s' % name)
+
+
+
+def expected_blocks(sak):
+    return 256 if sak == 0x18 else 64
+
+
+def sector_of_block(b, sak):
+    if sak == 0x18:
+        return b // 4 if b < 128 else 32 + (b - 128) // 16
+    return b // 4
+
+
+def scan_card():
+    pn = pn532.PN532(get_dev())
+    try:
+        return pn.list_passive()
+    finally:
+        pn.close()
+
+
+def parse_block_keys(lines):
+    out = {}
+    for ln in lines:
+        m = BLOCK_RE.match(ln)
+        if m:
+            out[int(m.group(1))] = m.group(3).lower()
+    return out
+
+
+def do_read():
+    log('检查读卡器 ...')
+    fw = None
+    try:
+        pn = pn532.PN532(get_dev())
+        fw = pn.firmware()
+        pn.close()
+    except Exception as e:
+        log('读卡器异常: %s' % e)
+    if not fw:
+        raise RuntimeError('读卡器没有响应（串口掉线）。请把 USB 转接头拔下来、等 2 秒再插上，然后重试。')
+    log('读卡器: %s' % fw)
+    log('扫描卡片 ...')
+    card = scan_card()
+    if not card:
+        raise RuntimeError('没有检测到卡片，请把卡放到模块线圈上')
+    log('UID=%s  %s' % (card['uid'], card['type']))
+    STATE['last_card'] = card
+    if card['sak'] == 0x20:
+        raise RuntimeError('这是 CPU 卡（ISO14443-4），PN532 无法破解/复制')
+    need = expected_blocks(card['sak'])
+    tmp = os.path.join(DUMPS, '_tmp.mfd')
+    for f in (tmp, os.path.join(DUMPS, '_tmp2.mfd')):
+        if os.path.exists(f):
+            os.remove(f)
+
+    with LOCK:
+        JOB['progress'] = 15
+    log('第一步：默认密钥 + 嵌套攻击 ...')
+    if not MFOC:
+        raise RuntimeError('mfoc 未找到：先运行 scripts/install_deps.sh（会编译到 bin/mfoc）')
+    rc, lines = run_tool([MFOC, '-O', tmp, '-P', '100'], timeout=2400)
+    bk = parse_block_keys(lines)
+    if len(bk) < need and not any('Tag has been removed' in l for l in lines):
+        log('第一次读取中断（%d/%d 块），2 秒后重试一次 ...' % (len(bk), need))
+        time.sleep(2)
+        rc, lines = run_tool([MFOC, '-O', tmp, '-P', '100'], timeout=2400)
+        bk = parse_block_keys(lines)
+    log('已读取 %d/%d 块' % (len(bk), need))
+    if any('Tag has been removed' in l for l in lines):
+        raise RuntimeError('卡片中途离开感应区了。把卡贴紧线圈（不要悬空、不要移动），再点一次读取。')
+
+    if len(bk) < need and not JOB.get('cancel'):
+        if os.environ.get('NFC_ALLOW_MFCUK') != '1':
+            log('DarkSide（mfcuk）在这颗 PN532 固件上不可用，已跳过；只剩 %d/%d 块没读到。' % (need - len(bk), need))
+        elif not MFCUK:
+            log('mfcuk 未安装，跳过 DarkSide 攻击')
+        else:
+            log('第二步：mfcuk DarkSide 攻击（所有密钥未知时需要，可能几分钟）...')
+            tmp2 = os.path.join(DUMPS, '_tmp2.mfd')
+            time.sleep(0.8)
+            rc2, out2 = run_tool([MFCUK, '-C', '-R', '0:A', '-o', tmp2,
+                                  '-M', '8' if card['sak'] != 0x18 else '24'], timeout=2400)
+            if any('connecting to NFC reader' in l for l in out2):
+                log('读卡器没响应，重启连接后重试一次 ...')
+                time.sleep(2.0)
+                rc2, out2 = run_tool([MFCUK, '-C', '-R', '0:A', '-o', tmp2,
+                                      '-M', '8' if card['sak'] != 0x18 else '24'], timeout=2400)
+            known = None
+            if os.path.exists(tmp2):
+                rec = pn532.parse_keys_from_dump(open(tmp2, 'rb').read()[:1024])
+                known = find_key_for_any(rec)
+            if known:
+                log('mfcuk 恢复出密钥 %s，继续用 mfoc 扩展 ...' % known)
+                rc, lines = run_tool([MFOC, '-O', tmp, '-P', '200', '-k', known.lower()],
+                                     timeout=2400)
+                bk.update(parse_block_keys(lines))
+            else:
+                log('mfcuk 没有恢复出密钥')
+
+    if len(bk) == 0:
+        raise RuntimeError('没有读到任何数据块：所有密钥都试过且自动破解失败。这张卡可能不是普通 M1（MIFARE Plus/CPU 卡），或者密钥被厂商自定义。')
+    if not os.path.exists(tmp):
+        raise RuntimeError('破解失败：没有生成 dump（这张卡可能抗攻击，或不是 MIFARE Classic）')
+    raw = open(tmp, 'rb').read()
+    size = 4096 if card['sak'] == 0x18 else 1024
+    dump = raw[:size]
+    if len(dump) < size:
+        dump = dump + b'\x00' * (size - len(dump))
+
+    keys = {}
+    for b, k in bk.items():
+        s = sector_of_block(b, card['sak'])
+        keys[s] = k
+    log('破解完成：%d/%d 块，%d 个扇区有密钥' % (len(bk), need, len(keys)))
+    with LOCK:
+        JOB['progress'] = 85
+
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    fn = os.path.join(TMP, 'card_%s_%s.mfd' % (card['uid'], stamp))
+    with open(fn, 'wb') as f:
+        f.write(dump)
+    with open(fn + '.json', 'w') as f:
+        json.dump({'card': card, 'keys': {str(s): [k.upper(), 'A'] for s, k in sorted(keys.items())}}, f)
+    STATE['last_dump'] = fn
+    log('已读取到临时文件 %s（需要保留请点「另存为」）' % fn)
+    return {'file': os.path.basename(fn), 'path': fn, 'card': card, 'dump': dump.hex(),
+            'size': size, 'blocks': len(bk), 'need': need, 'complete': len(bk) >= need,
+            'keys': {str(s): [k.upper(), 'A'] for s, k in sorted(keys.items())}}
+
+
+def ensure_blank_keys():
+    p = os.path.join(BASE, 'blank_keys.mfd')
+    if not os.path.exists(p):
+        d = bytearray(1024)
+        for s in range(16):
+            t = (s * 4 + 3) * 16
+            d[t:t + 16] = bytes.fromhex('FFFFFFFFFFFF' + 'FF078069' + 'FFFFFFFFFFFF')
+        with open(p, 'wb') as f:
+            f.write(d)
+    return p
+
+
+
+def fix_trailers(data):
+    """MIFARE 读 trailer 时 Key A 恒为 0（读保护）。直接写回会让新卡的 Key A 真的变成全零，
+    门禁若改用 Key A 认证就打不开。这里用同一扇区已知可用的 Key B 回填 Key A。"""
+    d = bytearray(data)
+    n = len(d) // 64
+    fixed = 0
+    for s in range(min(n, 256)):
+        t = (s * 4 + 3) * 16
+        if t + 16 > len(d):
+            break
+        ka = d[t:t + 6]
+        kb = d[t + 10:t + 16]
+        if ka == b'\x00' * 6:
+            d[t:t + 6] = kb if any(kb) else b'\xff' * 6
+            fixed += 1
+    return bytes(d), fixed
+
+
+def do_write(params):
+    name = params.get('file')
+    if not name:
+        raise RuntimeError('没有选择 dump 文件')
+    path = resolve(name)
+    data = open(path, 'rb').read()
+    data, fixed = fix_trailers(data)
+    if fixed:
+        log('已将 %d 个扇区读保护的 Key A 用 Key B 回填（防止新卡 Key A 变全零）' % fixed)
+    card = scan_card()
+    if not card:
+        raise RuntimeError('没有检测到目标卡，请把要写入的卡放到线圈上')
+    size = 4096 if card['sak'] == 0x18 else 1024
+    log('目标卡 UID=%s  %s，写入 %d 字节' % (card['uid'], card['type'], size))
+    tmp = os.path.join(DUMPS, '_write.mfd')
+    with open(tmp, 'wb') as f:
+        f.write(data[:size].ljust(size, b'\x00'))
+    # 目标卡不一定是空白卡：写过的卡密钥已被改成厂商密钥，出厂密钥认证不过。
+    # 先用出厂密钥探测，不行再拿源 dump 的密钥试——两条覆盖空白卡和已写卡。
+    probe = os.path.join(DUMPS, '_probe.mfd')
+    kf, kf_label = None, None
+    for label, cand in (('出厂密钥 FFFFFFFFFFFF', ensure_blank_keys()),
+                        ('源卡密钥', tmp)):
+        log('探测目标卡：用%s认证 ...' % label)
+        rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand, 'f'], timeout=240)
+        if rc_p == 0 and os.path.exists(probe) and os.path.getsize(probe) >= 1024:
+            kf, kf_label = cand, label
+            log('  认证通过（%s）' % label)
+            break
+        log('  这套密钥用不上，换下一套')
+    if not kf:
+        raise RuntimeError('目标卡两套密钥都认证不上：它不是 MIFARE Classic 1K，'
+                           '或者密钥被改成了别的值（这种卡无法直接重写）')
+
+    mode = 'W' if params.get('write_uid') else 'w'
+    log('开始写卡（%s 模式，使用%s）...' % ('含 UID' if mode == 'W' else '不写 UID', kf_label))
+    # 末尾的 f = force：nfc-mfclassic 会拿 keys.mfd 里的 UID 和目标卡比对，
+    # 密钥文件的 UID 往往和目标卡不同，不加 f 会直接 Aborting。
+    rc, lines = run_tool([MFCLASSIC, mode, 'a', 'u', tmp, kf, 'f'], timeout=900)
+    ok = sum(1 for l in lines if 'Done' in l or 'written' in l.lower())
+    with open(os.path.join(TMP, 'last_write.log'), 'w') as f:
+        f.write('\n'.join(lines))
+    if rc != 0:
+        raise RuntimeError('写卡失败，看看日志里的错误（常见原因：不是魔术卡 / 密钥不是出厂值）')
+    log('写卡完成，请拿卡去门禁上试')
+
+    with LOCK:
+        JOB['progress'] = 70
+    # verify by reading back with default keys
+    chk = os.path.join(DUMPS, '_verify.mfd')
+    run_tool([MFOC, '-O', chk, '-P', '30'], timeout=600)
+    ver = None
+    if os.path.exists(chk):
+        ver = open(chk, 'rb').read()[:size]
+    same = ver == data[:size] if ver else False
+    log('回读校验：%s' % ('一致 ✓' if same else '不一致（可能密钥已改，或有块写入失败）'))
+    return {'verified': same, 'card': card}
+
+
+
+def do_format(params):
+    """把卡抹成空白状态：数据全 00，16 个扇区密钥恢复 FFFFFFFFFFFF，ACL 恢复默认。
+    用 nfc-mfclassic 的 f（format）模式，A/B 各跑一遍再补一遍，覆盖混合密钥的卡。"""
+    card = scan_card()
+    if not card:
+        raise RuntimeError('没有检测到卡，请把要抹除的卡放到线圈上')
+    if card['sak'] == 0x20:
+        raise RuntimeError('这是 CPU 卡（ISO14443-4），不能格式化')
+    log('目标卡 UID=%s  %s' % (card['uid'], card['type']))
+    size = 4096 if card['sak'] == 0x18 else 1024
+
+    zero = os.path.join(DUMPS, '_zero.mfd')
+    with open(zero, 'wb') as f:
+        f.write(b'\x00' * size)
+
+    # 找出能用哪套密钥认证这张卡
+    probe = os.path.join(DUMPS, '_probe.mfd')
+    blank = ensure_blank_keys()
+    kf, kf_label = None, None
+    for label, cand in (('出厂密钥 FFFFFFFFFFFF', blank),):
+        log('探测目标卡：用%s认证 ...' % label)
+        rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand, 'f'], timeout=240)
+        if rc_p == 0 and os.path.exists(probe) and os.path.getsize(probe) >= size:
+            kf, kf_label = cand, label
+            break
+    if not kf:
+        # 已写过的卡：扇区 9-15 用的是厂商密钥，用现有 dump 的密钥文件试
+        for f_ in sorted(os.listdir(DUMPS), reverse=True):
+            if not f_.endswith('.mfd') or f_.startswith('_'):
+                continue
+            cand = os.path.join(DUMPS, f_)
+            log('探测目标卡：用 %s 里的密钥认证 ...' % f_)
+            rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand, 'f'], timeout=240)
+            if rc_p == 0 and os.path.exists(probe) and os.path.getsize(probe) >= size:
+                kf, kf_label = cand, f_
+                break
+    if not kf:
+        raise RuntimeError('这张卡的密钥试不出来，无法格式化（可能不是 M1 卡，或密钥未知）')
+    log('使用 %s 的密钥开始抹除' % kf_label)
+
+    for i, kt in enumerate(('A', 'B'), 1):
+        log('第 %d/3 遍：format Key %s ...' % (i, kt))
+        rc, lines = run_tool([MFCLASSIC, 'f', kt, 'u', zero, kf, 'f'], timeout=600)
+        log('  返回码 %d' % rc)
+        with LOCK:
+            JOB['progress'] = 35 * i
+    log('第 3/3 遍：用出厂密钥补扫 ...')
+    run_tool([MFCLASSIC, 'f', 'A', 'u', zero, blank, 'f'], timeout=600)
+
+    with LOCK:
+        JOB['progress'] = 90
+    log('回读验证 ...')
+    chk = os.path.join(DUMPS, '_verify.mfd')
+    rc, lines = run_tool([MFCLASSIC, 'r', 'a', 'u', chk, blank, 'f'], timeout=240)
+    data = open(chk, 'rb').read()[:size] if os.path.exists(chk) else b''
+    if not data:
+        log('回读失败：卡没有响应')
+        return {'ok': False, 'card': card}
+    dirty = [i for i in range(1, len(data) // 16)
+             if any(data[i * 16:(i + 1) * 16])]
+    ok = not dirty
+    log('回读结果：%s' % ('全部为 00，密钥已恢复出厂值 ✓' if ok
+                        else '仍有 %d 个块没清掉：%s' % (len(dirty), dirty[:12])))
+    return {'ok': ok, 'card': card, 'dirty': dirty[:24]}
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype='application/json; charset=utf-8'):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, ensure_ascii=False).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self):
+        n = int(self.headers.get('Content-Length') or 0)
+        if not n:
+            return {}
+        return json.loads(self.rfile.read(n).decode() or '{}')
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        p = u.path
+        try:
+            if p in ('/', '/index.html'):
+                html = open(os.path.join(BASE, 'static', 'index.html'), 'rb').read()
+                return self._send(200, html, 'text/html; charset=utf-8')
+            if p == '/api/ping':
+                return self._send(200, {'ok': True, 'pid': os.getpid()})
+            if p == '/api/status':
+                now = time.time()
+                if now - STATUS_CACHE['t'] > 30:
+                    fw = None
+                    try:
+                        pn = pn532.PN532(get_dev())
+                        fw = pn.firmware()
+                        pn.close()
+                    except Exception:
+                        fw = None
+                    STATUS_CACHE.update({'t': now, 'fw': fw})
+                return self._send(200, {'device': get_dev(), 'firmware': STATUS_CACHE['fw'],
+                                        'ok': bool(STATUS_CACHE['fw']), 'job': self._job()})
+            if p == '/api/job':
+                return self._send(200, self._job())
+            if p == '/api/dumps':
+                items = []
+                for f in sorted(os.listdir(DUMPS), reverse=True):
+                    if f.lower().endswith(('.mfd', '.dump')) and not f.startswith('_'):
+                        fp = os.path.join(DUMPS, f)
+                        items.append({'name': f, 'size': os.path.getsize(fp),
+                                      'mtime': time.strftime('%Y-%m-%d %H:%M',
+                                                             time.localtime(os.path.getmtime(fp)))})
+                return self._send(200, {'items': items})
+            if p == '/api/dump':
+                name = parse_qs(u.query).get('f', [''])[0]
+                try:
+                    fp = resolve(name)
+                except Exception:
+                    return self._send(404, {'error': 'not found'})
+                data = open(fp, 'rb').read()
+                side = fp + '.json'
+                if os.path.exists(side):
+                    meta = json.load(open(side))
+                    keys = meta.get('keys', {})
+                    card = meta.get('card')
+                else:
+                    kk = pn532.parse_keys_from_dump(data)
+                    keys = {str(s): [v[0].hex().upper(), 'A' if v[1] == 0x60 else 'B']
+                            for s, v in kk.items()}
+                    card = None
+                return self._send(200, {'name': name, 'size': len(data),
+                                        'hex': data.hex(), 'keys': keys, 'card': card})
+            return self._send(404, {'error': 'not found'})
+        except Exception as e:
+            return self._send(500, {'error': str(e)})
+
+    def _job(self):
+        with LOCK:
+            return {'id': JOB['id'], 'state': JOB['state'], 'log': list(JOB['log']),
+                    'progress': JOB['progress'], 'result': JOB['result'],
+                    'error': JOB['error']}
+
+    def do_POST(self):
+        p = urlparse(self.path).path
+        try:
+            b = self._body()
+            if p in ('/api/saveas', '/api/import') and not HAS_OSASCRIPT:
+                return self._send(200, {'ok': False, 'error':
+                    '文件对话框只支持 macOS；Linux 上请直接把文件放进 dumps/ 目录'})
+            if p == '/api/ping':
+                return self._send(200, {'ok': True, 'pid': os.getpid()})
+            if p == '/api/saveas':
+                try:
+                    src = resolve(b.get('file'))
+                except Exception as e:
+                    return self._send(400, {'ok': False, 'error': str(e)})
+                default = os.path.basename(src)
+                r = subprocess.run(['osascript', '-e',
+                                    'POSIX path of (choose file name with prompt "另存为 dump 文件" default name "%s" default location (POSIX file "%s"))' % (default, DUMPS)],
+                                   capture_output=True, text=True)
+                if r.returncode != 0:
+                    return self._send(200, {'ok': False})
+                dst = r.stdout.strip()
+                if not dst:
+                    return self._send(200, {'ok': False})
+                if not dst.lower().endswith(('.mfd', '.dump')):
+                    dst += '.mfd'
+                shutil.copy(src, dst)
+                if os.path.exists(src + '.json'):
+                    shutil.copy(src + '.json', dst + '.json')
+                log('已另存为 %s' % dst)
+                return self._send(200, {'ok': True, 'path': dst})
+            if p == '/api/scan':
+                pn = pn532.PN532(get_dev())
+                try:
+                    card = pn.list_passive()
+                finally:
+                    pn.close()
+                return self._send(200, {'card': card})
+            if p == '/api/read':
+                ok = start_job(do_read)
+                return self._send(200, {'started': ok})
+            if p == '/api/format':
+                ok = start_job(lambda: do_format(b))
+                return self._send(200, {'started': ok})
+            if p == '/api/write':
+                ok = start_job(lambda: do_write(b))
+                return self._send(200, {'started': ok})
+            if p == '/api/cancel':
+                JOB['cancel'] = True
+                return self._send(200, {'ok': True})
+            if p == '/api/import':
+                r = subprocess.run(['osascript', '-e',
+                                    'POSIX path of (choose file with prompt "选择 dump 文件")'],
+                                   capture_output=True, text=True)
+                if r.returncode != 0:
+                    return self._send(200, {'ok': False})
+                src = r.stdout.strip()
+                dst = os.path.join(DUMPS, os.path.basename(src))
+                shutil.copy(src, dst)
+                return self._send(200, {'ok': True, 'name': os.path.basename(dst)})
+            if p == '/api/quit':
+                threading.Timer(0.3, lambda: os._exit(0)).start()
+                return self._send(200, {'ok': True})
+            return self._send(404, {'error': 'not found'})
+        except Exception as e:
+            traceback.print_exc()
+            return self._send(500, {'error': str(e)})
+
+
+def free_port(start=8765):
+    import socket
+    for port in range(start, start + 30):
+        s = socket.socket()
+        try:
+            s.bind(('127.0.0.1', port))
+            return port
+        except OSError:
+            continue
+        finally:
+            s.close()
+    return start
+
+
+def main():
+    port = free_port(int(os.environ.get('NFC_PORT') or 8765))
+    url = 'http://127.0.0.1:%d' % port
+    srv = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    portfile = os.path.join(BASE, '.port')
+
+    def cleanup():
+        try:
+            if os.path.exists(portfile) and open(portfile).read().strip() == str(port):
+                os.remove(portfile)
+        except OSError:
+            pass
+
+    atexit.register(cleanup)
+    signal.signal(signal.SIGTERM, lambda *a: (cleanup(), os._exit(0)))
+    signal.signal(signal.SIGINT, lambda *a: (cleanup(), os._exit(0)))
+    with open(portfile, 'w') as f:
+        f.write(str(port))
+    print('listening on', url, flush=True)
+    if os.environ.get('NFC_NO_GUI') != '1':
+        # 直接 python3 app.py 时用浏览器打开；.app 外壳会设置 NFC_NO_GUI=1 自己开原生窗口
+        try:
+            import webbrowser
+            threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+        except Exception:
+            pass
+    while True:
+        time.sleep(1)
+
+
+if __name__ == '__main__':
+    main()

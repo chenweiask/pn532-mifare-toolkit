@@ -11,7 +11,7 @@ let base = URL(string: "http://127.0.0.1:\(port)")!
 /// 这里只在顶部这条带子上接管拖动：按下照常交给页面（按钮、选中都正常），
 /// 一旦检测到拖动就转成窗口移动，和拖系统标题栏的手感一致。
 final class DragWebView: WKWebView {
-    static let stripHeight: CGFloat = 48
+    static let stripHeight: CGFloat = 40   // 与页面顶栏高度一致（.top 的 min-height）
     private var pressInStrip = false
 
     private func inStrip(_ e: NSEvent) -> Bool {

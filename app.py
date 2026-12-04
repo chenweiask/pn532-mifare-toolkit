@@ -434,10 +434,10 @@ def do_write(params):
     t_w = time.time()
     threading.Thread(target=advance, args=(5, 68, _expected('write_%d' % size, 15.0)), daemon=True).start()
     kf, kf_label = None, None
-    for label, cand in (('出厂密钥 FFFFFFFFFFFF', ensure_blank_keys()),
-                        ('源卡密钥', tmp)):
+    for label, cand in (('dump 里的密钥', tmp),
+                        ('出厂密钥 FFFFFFFFFFFF', ensure_blank_keys())):
         log('试密钥：%s' % label)
-        rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand, 'f'], timeout=240)
+        rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand], timeout=240)
         if rc_p == 0 and os.path.exists(probe):
             got = os.path.getsize(probe)
             kf, kf_label = cand, label
@@ -464,11 +464,25 @@ def do_write(params):
     # 末尾的 f = force：nfc-mfclassic 会拿 keys.mfd 里的 UID 和目标卡比对，
     # 密钥文件的 UID 往往和目标卡不同，不加 f 会直接 Aborting。
     rc, lines = run_tool([MFCLASSIC, mode, 'a', 'u', tmp, kf, 'f'], timeout=900)
-    ok = sum(1 for l in lines if 'Done' in l or 'written' in l.lower())
     with open(os.path.join(TMP, 'last_write.log'), 'w') as f:
         f.write('\n'.join(lines))
-    if rc != 0:
-        raise RuntimeError('写卡失败，看看日志里的错误（常见原因：不是魔术卡 / 密钥不是出厂值）')
+    # nfc-mfclassic 逐块失败时仍可能返回 0，只看返回码会把没写成的卡当成写成功。
+    bad = [l.strip() for l in lines
+           if 'Failure to write' in l or 'Failed to write' in l or 'Aborting' in l]
+    if rc != 0 or bad:
+        blocks = sorted({int(b) for b in re.findall(r'block (\d+)', ' '.join(bad))})
+        def sec_of(b):
+            return b // 4 if b < 128 else 32 + (b - 128) // 16
+        secs = sorted({sec_of(b) for b in blocks})
+        detail = ('写不进去的块：%s（扇区 %s）'
+                  % (','.join(str(b) for b in blocks[:12]), ','.join(str(x) for x in secs[:8]))
+                  if blocks else (bad[0] if bad else '读卡器返回错误'))
+        raise RuntimeError('写卡失败：%s\n\n'
+                           '这几块认证不上或写不进去，常见原因：\n'
+                           '· 卡上这些扇区的密钥不是 dump 里的值（先「读取并破解」这张卡，拿到当前密钥再写）\n'
+                           '· 卡是只读/一次性卡，或扇区被写保护\n'
+                           '· UID 写不进去（不是魔术卡）不影响数据块，数据块失败另算'
+                           % detail)
     _record('write_%d' % size, time.time() - t_w)
     with LOCK:
         JOB['progress'] = 70
@@ -481,6 +495,11 @@ def do_write(params):
 
     stage('回读校验')
     chk = os.path.join(DUMPS, '_verify.mfd')
+    # 回读要用「刚写进去的 dump」里的密钥：卡上的密钥此刻就是 dump 里的值，
+    # 沿用写卡时那套（可能是出厂密钥）会在改过密钥的卡上认证失败，误报「没读到卡」。
+    vkf = os.path.join(DUMPS, '_vkey.mfd')
+    with open(vkf, 'wb') as f:
+        f.write(data[:size])
     t_v = time.time()
     threading.Thread(target=advance, args=(70, 97, _expected('verify', 25.0)), daemon=True).start()
     # 回读优先用刚认证成功的那套密钥直接读（快、确定），不行再退回 mfoc。
@@ -490,7 +509,7 @@ def do_write(params):
     # 直接报 "Could not open keys file: f"，于是永远读不回来。
     rc_v = 1
     for attempt in (1, 2):
-        rc_v, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', chk, kf], timeout=300)
+        rc_v, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', chk, vkf], timeout=300)
         if rc_v == 0 and os.path.exists(chk) and os.path.getsize(chk) >= size:
             break
         if attempt == 1:
@@ -548,7 +567,7 @@ def do_format(params):
     kf, kf_label = None, None
     for label, cand in (('出厂密钥 FFFFFFFFFFFF', blank),):
         log('试密钥：%s' % label)
-        rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand, 'f'], timeout=240)
+        rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand], timeout=240)
         if rc_p == 0 and os.path.exists(probe) and os.path.getsize(probe) >= size:
             kf, kf_label = cand, label
             break
@@ -559,7 +578,7 @@ def do_format(params):
                 continue
             cand = os.path.join(DUMPS, f_)
             log('试 %s 里的密钥' % f_)
-            rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand, 'f'], timeout=240)
+            rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand], timeout=240)
             if rc_p == 0 and os.path.exists(probe) and os.path.getsize(probe) >= size:
                 kf, kf_label = cand, f_
                 break
@@ -585,7 +604,7 @@ def do_format(params):
     stage('回读验证')
     log('读一遍确认')
     chk = os.path.join(DUMPS, '_verify.mfd')
-    rc, lines = run_tool([MFCLASSIC, 'r', 'a', 'u', chk, blank, 'f'], timeout=240)
+    rc, lines = run_tool([MFCLASSIC, 'r', 'a', 'u', chk, blank], timeout=240)
     data = open(chk, 'rb').read()[:size] if os.path.exists(chk) else b''
     if not data:
         log('回读失败：没读到卡')

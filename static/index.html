@@ -87,15 +87,18 @@ pre.hex .off{color:#55647c}
 .logbox{flex:1;min-height:110px;border:1px solid var(--line);border-radius:8px;background:#080b11;display:flex;overflow:hidden}
 .side .log{height:auto;flex:1;border:0;border-radius:0}
 .sectable{width:100%;border-collapse:collapse;font-size:13px}
-.sectable th{text-align:left;font-weight:600;color:var(--dim);font-size:11px;letter-spacing:1px;
-  padding:0 8px 8px;border-bottom:1px solid var(--line);text-transform:uppercase}
-.sec td{padding:7px 8px;border-bottom:1px solid var(--line);color:#93a3bd}
-.sec:hover td{background:#0e1420;cursor:pointer}
-.sec .snum{color:#c9d6e8;font-variant-numeric:tabular-nums}
-.sec .addr{font-family:var(--mono);font-size:11.5px;color:#6f829e}
-.sec .sarrow{color:var(--dim);font-size:11px;float:right;transition:transform .15s}
-.sec.open .sarrow{transform:rotate(90deg)}
-.secbody td{border-bottom:1px solid var(--line);padding:2px 8px 10px 28px}
+.sectable td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.sec:last-child td{border-bottom:0}
+.sec .meta{width:118px;padding-right:14px;border-right:1px solid var(--line)}
+.sec .meta div{line-height:1.75;white-space:nowrap}
+.sec .meta .snum{color:#c9d6e8;font-variant-numeric:tabular-nums}
+.sec .meta .kind{color:#93a3bd;font-size:12.5px}
+.sec .meta .kind.warn{color:var(--warn)}
+.sec .blocks{font-family:var(--mono);font-size:11.5px;line-height:1.75;color:#8fa1b8}
+.sec .blocks .bno{display:inline-block;width:48px;color:#5b6b85}
+.sec .blocks .btag{display:inline-block;width:132px;color:#5b6b85;font-size:10.5px}
+.sec .blocks code{color:#c9d6e8}
+.sec .blocks .asc{color:#5b6b85;margin-left:8px}
 .blk{display:flex;gap:10px;font-family:var(--mono);font-size:11.5px;line-height:1.7;white-space:pre;color:#8fa1b8}
 .blk .bno{color:#5b6b85;flex:none;width:64px}
 .blk code{color:#c9d6e8}
@@ -156,10 +159,7 @@ pre.hex .off{color:#55647c}
 
       <div class="card" id="dataCard">
         <h2>卡数据 <span class="hint" id="dataHint">未读取</span></h2>
-        <table class="sectable"><thead><tr>
-          <th style="width:96px">扇区</th><th style="width:132px">地址</th>
-          <th style="width:160px">加密形式</th><th style="width:100px">是否破解</th>
-        </tr></thead><tbody id="sectors"></tbody></table>
+        <table class="sectable"><tbody id="sectors"></tbody></table>
       </div>
     </div>
   </div>
@@ -242,36 +242,30 @@ function renderSectors(hex, have){
     const readable = trailer.length === 16;
     const keyA = trailer.slice(0, 6).join('');
     const enc = readable ? (keyA !== 'FFFFFFFFFFFF') : null;
+
+    // 左侧：扇区号 / 加密形式 / 是否破解，各占一行
+    const meta = `<div class="snum">扇区 ${idx}</div>`
+      + `<div class="kind${enc ? ' warn' : ''}">${enc === null ? '—' : (enc ? '自定义密钥' : '出厂密钥')}</div>`
+      + `<div>${readable ? '<span class="badge ok">已破解</span>' : '<span class="badge no">未破解</span>'}</div>`;
+
+    // 右侧：这个扇区每一块的 16 字节
     let body = '';
     if(readable){
       for(let k=0;k<sec.count;k++){
         const row = b.slice((sec.start+k)*16, (sec.start+k+1)*16);
         if(!row.length) continue;
         const ascii = row.map(x=>{const c=parseInt(x,16);return (c>=32&&c<127)?String.fromCharCode(c):'.';}).join('');
-        const tag = (idx===0 && k===0) ? '（UID/厂商块，只读）' : ((k===sec.count-1) ? '（密钥+控制位）' : '');
-        body += `<div class="blk"><span class="bno">块 ${sec.start+k}${tag?' '+tag:''}</span><code>${row.join(' ')}</code><span class="asc">${ascii}</span></div>`;
+        const tag = (idx===0 && k===0) ? ' (UID/厂商块，只读)' : ((k===sec.count-1) ? ' (密钥+控制位)' : '');
+        body += `<div><span class="bno">块 ${sec.start+k}</span><span class="btag">${tag}</span><code>${row.join(' ')}</code><span class="asc">${ascii}</span></div>`;
       }
+    } else {
+      body = '<div style="color:#5b6b85">未读取</div>';
     }
-    const from = sec.start*16, to = (sec.start+sec.count)*16 - 1;
-    const addr = readable ? `0x${from.toString(16).toUpperCase().padStart(4,'0')}–0x${to.toString(16).toUpperCase().padStart(4,'0')}` : '—';
-    const encTxt = enc === null ? '—' : (enc ? '<span style="color:var(--warn)">自定义密钥</span>' : '出厂密钥');
-    out += `<tr class="sec" data-s="${idx}">
-      <td class="snum" onclick="toggleSec(this)">扇区 ${idx}<span class="sarrow">▸</span></td>
-      <td class="addr" onclick="toggleSec(this)">${addr}</td>
-      <td onclick="toggleSec(this)">${encTxt}</td>
-      <td>${readable ? '<span class="badge ok">已破解</span>' : '<span class="badge no">未破解</span>'}</td>
-    </tr>
-    <tr class="secbody" hidden><td colspan="4">${body || '<div class="blk"><span class="bno">—</span><code>未读取</code></div>'}</td></tr>`;
+    out += `<tr class="sec"><td class="meta">${meta}</td><td class="blocks">${body}</td></tr>`;
   });
   box.innerHTML = out;
   document.getElementById('dataHint').textContent = hex ? (Math.round(hex.length/2) + ' 字节') : '未读取';
   if(hex) document.getElementById('iSec').textContent = (have||0) + ' / ' + layout.length;
-}
-
-function toggleSec(td){
-  const tr = td.parentNode, next = tr.nextElementSibling;
-  tr.classList.toggle('open');
-  next.hidden = !tr.classList.contains('open');
 }
 
 let JOBT0 = null;

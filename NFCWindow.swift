@@ -5,6 +5,41 @@ let args = CommandLine.arguments
 let port = args.count > 1 ? args[1] : "8765"
 let base = URL(string: "http://127.0.0.1:\(port)")!
 
+/// 窗口用的是隐藏标题栏（.fullSizeContentView + 透明 titlebar），页面的顶栏就画在
+/// 原本标题栏的位置上。WKWebView 会把鼠标事件全部吃掉，所以窗口自己的
+/// isMovableByWindowBackground 在这种布局里等于没设——按在页面上一律拖不动。
+/// 这里只在顶部这条带子上接管拖动：按下照常交给页面（按钮、选中都正常），
+/// 一旦检测到拖动就转成窗口移动，和拖系统标题栏的手感一致。
+final class DragWebView: WKWebView {
+    static let stripHeight: CGFloat = 48
+    private var pressInStrip = false
+
+    private func inStrip(_ e: NSEvent) -> Bool {
+        guard let w = window else { return false }
+        let fromTop = w.frame.height - e.locationInWindow.y
+        return fromTop >= 0 && fromTop <= DragWebView.stripHeight
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        pressInStrip = inStrip(event)
+        super.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if pressInStrip, let w = window {
+            pressInStrip = false
+            w.performDrag(with: event)
+            return
+        }
+        super.mouseDragged(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        pressInStrip = false
+        super.mouseUp(with: event)
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKUIDelegate {
     var window: NSWindow!
     var web: WKWebView!
@@ -25,7 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
         let cfg = WKWebViewConfiguration()
         cfg.userContentController.add(self, name: "app")
-        web = WKWebView(frame: .zero, configuration: cfg)
+        web = DragWebView(frame: .zero, configuration: cfg)
         web.uiDelegate = self
 
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 900),

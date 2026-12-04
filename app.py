@@ -437,7 +437,7 @@ def do_write(params):
     for label, cand in (('dump 里的密钥', tmp),
                         ('出厂密钥 FFFFFFFFFFFF', ensure_blank_keys())):
         log('试密钥：%s' % label)
-        rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand], timeout=240)
+        rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand, 'f'], timeout=240)
         if rc_p == 0 and os.path.exists(probe):
             got = os.path.getsize(probe)
             kf, kf_label = cand, label
@@ -509,7 +509,7 @@ def do_write(params):
     # 直接报 "Could not open keys file: f"，于是永远读不回来。
     rc_v = 1
     for attempt in (1, 2):
-        rc_v, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', chk, vkf], timeout=300)
+        rc_v, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', chk, vkf, 'f'], timeout=300)
         if rc_v == 0 and os.path.exists(chk) and os.path.getsize(chk) >= size:
             break
         if attempt == 1:
@@ -567,7 +567,7 @@ def do_format(params):
     kf, kf_label = None, None
     for label, cand in (('出厂密钥 FFFFFFFFFFFF', blank),):
         log('试密钥：%s' % label)
-        rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand], timeout=240)
+        rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand, 'f'], timeout=240)
         if rc_p == 0 and os.path.exists(probe) and os.path.getsize(probe) >= size:
             kf, kf_label = cand, label
             break
@@ -578,7 +578,7 @@ def do_format(params):
                 continue
             cand = os.path.join(DUMPS, f_)
             log('试 %s 里的密钥' % f_)
-            rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand], timeout=240)
+            rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand, 'f'], timeout=240)
             if rc_p == 0 and os.path.exists(probe) and os.path.getsize(probe) >= size:
                 kf, kf_label = cand, f_
                 break
@@ -604,7 +604,7 @@ def do_format(params):
     stage('回读验证')
     log('读一遍确认')
     chk = os.path.join(DUMPS, '_verify.mfd')
-    rc, lines = run_tool([MFCLASSIC, 'r', 'a', 'u', chk, blank], timeout=240)
+    rc, lines = run_tool([MFCLASSIC, 'r', 'a', 'u', chk, blank, 'f'], timeout=240)
     data = open(chk, 'rb').read()[:size] if os.path.exists(chk) else b''
     if not data:
         log('回读失败：没读到卡')

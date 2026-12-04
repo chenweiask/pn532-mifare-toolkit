@@ -66,3 +66,26 @@
 行。任何 libnfc 支持的读卡器（ACR122U、PN532 USB 版等）都能用本工具的 libnfc 部分，
 把 `LIBNFC_DEFAULT_DEVICE` 换成对应后端即可（例如 `acr122_usb`）。
 只有 `pn532.py`（原生 HSU 驱动）和 App 的设备自检是绑 PN532 串口的。
+
+## 适配与验证范围
+
+**实机验证过的只有一种组合**：PN532 V3 红板 + 山寨 PL2303 USB-TTL（USB ID `067B:2303`）
++ Apple Silicon Mac。下表其余都是按协议和节点名推断的「理论可用」，没有上手试过。
+
+| 场景 | 状态 | 依据 |
+|---|---|---|
+| 换 USB 口、拔插后节点改名、过 USB hub | 实测可用 | 每次操作重新 glob `/dev/cu.*` |
+| 同一台 Mac 换一套同型 PN532 + PL2303 | 理论可用 | 协议一致，节点名同类 |
+| 换另一台 Mac（Apple Silicon / Intel） | 理论可用 | 需重跑 `install_deps.sh` + `build_app.sh` |
+| CH340 / CP2102 / FTDI 转接板 | 理论可用 | 节点 `wchusbserial*` / `SLAB_USBtoUART*` / `usbserial*` 都在探测列表 |
+| PN532 v1.5、克隆固件、不同批次红板 | 理论可用 | 不校验固件版本，只显示 |
+| DIP 不在 HSU，或出厂预置 I2C / 9600 | 不可用 | HSU 模式是前提；波特率需改 `baud=` |
+
+两个实际注意点：
+
+- **丝印不统一**：同一款红板不同批次把 UART 标成 `SDA/SCL`（早期常见）、`TXD/RXD`、
+  `TX/RX` 都有。一律按「模块 TX → 转接板 RX，模块 RX → 转接板 TX」接，别照字面接。
+- **两套设备同时插**：探测取排序后的第一个，不一定是想要的那个。
+  用 `NFC_DEVICE=/dev/cu.usbserial-110`（或 `.app` 启动前 export）显式指定。
+- **Intel Mac**：Homebrew 在 `/usr/local` 而不是 `/opt/homebrew`。`app.py` 两个前缀都会找，
+  launcher 也把两个前缀写进 PATH，不需要手工改代码。

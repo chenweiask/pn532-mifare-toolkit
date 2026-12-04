@@ -116,17 +116,25 @@ def find_key_for_any(keys_map):
 BLOCK_RE = re.compile(r'^Block\s+(\d+),\s*type\s+([AB]),\s*key\s+([0-9a-fA-F]+)')
 
 
+# Homebrew 前缀：Apple Silicon 在 /opt/homebrew，Intel 在 /usr/local。
+# .app 由 Finder 启动时 PATH 只有 /usr/bin:/bin:/usr/sbin:/sbin，所以这里主动补齐，
+# 否则 Intel 机器上会用 which() 找不到 nfc-list / nfc-mfclassic。
+BREW_BINS = [os.path.join(p, 'bin') for p in ('/opt/homebrew', '/usr/local')
+             if os.path.isdir(os.path.join(p, 'bin'))]
+if BREW_BINS:
+    os.environ['PATH'] = os.pathsep.join(BREW_BINS + [os.environ.get('PATH', '')])
+
+
 def _tool(name, *cands):
-    for c in cands:
+    for c in list(cands) + [os.path.join(d, name) for d in BREW_BINS]:
         if c and os.path.exists(c):
             return c
-    w = shutil.which(name)
-    return w or ''
+    return shutil.which(name) or ''
 
 
-MFOC = _tool('mfoc', os.path.join(BIN, 'mfoc'), '/opt/homebrew/bin/mfoc')
-MFCUK = _tool('mfcuk', os.path.join(BIN, 'mfcuk'), '/opt/homebrew/bin/mfcuk')
-MFCLASSIC = _tool('nfc-mfclassic', '/opt/homebrew/bin/nfc-mfclassic', os.path.join(BIN, 'nfc-mfclassic'))
+MFOC = _tool('mfoc', os.path.join(BIN, 'mfoc'))
+MFCUK = _tool('mfcuk', os.path.join(BIN, 'mfcuk'))
+MFCLASSIC = _tool('nfc-mfclassic', os.path.join(BIN, 'nfc-mfclassic'))
 TMP = os.path.join(BASE, 'tmp')
 os.makedirs(TMP, exist_ok=True)
 

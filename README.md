@@ -67,6 +67,29 @@ brew install libnfc mfcuk && bash scripts/build_mfoc.sh
 macOS 14 及以上（Apple Silicon / Intel 都行）。原生 `.app` 外壳用 WKWebView，
 宿主机只需要系统自带的 Python 3 和 Xcode Command Line Tools。
 
+## 兼容性与验证边界
+
+**只有一种组合是实机验证过的**：PN532 V3 红板 + 山寨 PL2303 USB-TTL + Apple Silicon Mac。
+下表其余组合是按协议和节点名推断的「理论可用」，没有上手试过。
+
+| 场景 | 状态 |
+|---|---|
+| 换 USB 口、拔插后节点改名（`usbserial-10` → `usbserial-110`）、过 USB hub | ✅ 实测可用 |
+| 同一台 Mac 换一套同型 PN532 + PL2303 | ⚠️ 理论可用 |
+| 换另一台 Mac（Apple Silicon 或 Intel） | ⚠️ 理论可用（重跑 `install_deps.sh` 和 `build_app.sh`） |
+| 换 CH340 / CP2102 / FTDI 转接板 | ⚠️ 理论可用（节点在探测列表内） |
+| PN532 v1.5 或克隆固件 | ⚠️ 理论可用（不校验固件版本） |
+| 模块 DIP 不在 HSU，或出厂预置成 I2C / 9600 | ❌ 不可用 |
+
+为什么不写死：串口节点每次操作重新 glob `/dev/cu.*`，子进程（mfoc / mfcuk / nfc-list）
+通过 `LIBNFC_DEFAULT_DEVICE` 跟着当前节点走，所以换口、换机不会因为路径变了而失联。
+
+已知会出问题的地方：
+
+- 不同批次的板子把 UART 标成 `SDA/SCL`、`TXD/RXD`、`TX/RX` 都有，按「模块 TX → 转接板 RX」接，别照字面。
+- 山寨 PL2303 连续大量读写后可能开始吐 `FF`／乱码，拔插等待 3–5 秒；仍复现就换 FTDI。
+- 两套设备同时插着时会取排序第一个，不一定是想要的那个，用 `NFC_DEVICE=/dev/cu.usbserial-110` 指定。
+
 ## 为什么自己写驱动
 
 `pn532.py` 是纯标准库的 PN532 HSU 帧实现（不依赖 pyserial/libnfc），只负责

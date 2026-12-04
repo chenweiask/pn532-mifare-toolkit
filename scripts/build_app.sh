@@ -39,6 +39,8 @@ swiftc -O -o "$APP/Contents/MacOS/NFCWindow" "$ROOT/NFCWindow.swift" \
 # 启动器：后端已在跑就复用，否则起一个，然后把端口交给窗口程序
 cat > "$APP/Contents/MacOS/launcher" <<EOF
 #!/bin/bash
+# Finder 启动时 PATH 只有 /usr/bin:/bin:/usr/sbin:/sbin，补上 Homebrew（arm64 与 Intel 两种前缀）
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 ROOT="$ROOT"
 PORTFILE="\$ROOT/.port"
 PORT=""

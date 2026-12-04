@@ -379,11 +379,39 @@ def do_write(params):
     card = scan_card()
     if not card:
         raise RuntimeError('没有检测到目标卡，请把要写入的卡放到线圈上')
-    size = 4096 if card['sak'] == 0x18 else 1024
-    log('目标卡 UID=%s  %s，写入 %d 字节' % (card['uid'], card['type'], size))
+    # dump 和目标卡必须先对得上：把 4K 的 dump 写进 1K 卡（或反过来）会静默截断/补零，
+    # 结果是一张看着写完、实际半残的卡。这里按容量直接拒绝，并说清差在哪。
+    CAP = {0x09: 320, 0x08: 1024, 0x18: 4096}
+    NAME = {320: 'MIFARE Classic Mini（320 字节 / 5 扇区）',
+            1024: 'MIFARE Classic 1K（16 扇区）',
+            4096: 'MIFARE Classic 4K（40 扇区，后 8 个 16 块）'}
+    dump_size = len(data)
+    if dump_size not in NAME:
+        raise RuntimeError('这个文件不是完整的 MIFARE Classic dump：读到 %d 字节，'
+                           '正常应是 320 / 1024 / 4096 字节。换一个 dump 试试。' % dump_size)
+    cap = CAP.get(card['sak'])
+    if cap is None:
+        raise RuntimeError('目标卡 SAK=0x%02X，不是 MIFARE Classic（1K/4K/Mini），无法用这种方式写入。'
+                           % card['sak'])
+    if dump_size != cap:
+        bigger = 'dump 比卡大' if dump_size > cap else 'dump 比卡小'
+        raise RuntimeError(
+            '文件和卡不匹配（%s）：\n'
+            '  dump：%s，%d 字节\n'
+            '  目标卡：SAK=0x%02X，%s，%d 字节\n'
+            '写入会截断或补零，做出一张半残的卡，已中止。请换成与这张卡容量一致的 dump。'
+            % (bigger, NAME[dump_size], dump_size, card['sak'], NAME[cap], cap))
+    # dump 里的 block 0 自带 ATQA/SAK，和目标卡报的不一致说明 dump 本身来自别的卡型，
+    # 容量虽然凑得上，写进去也是错卡，日志里明确提示（不拦，可能是魔术卡改造过）。
+    dump_sak = data[5]
+    if dump_sak != card['sak']:
+        log('提示：dump 里记录的 SAK=0x%02X，目标卡报 0x%02X，两者不是同一种卡——'
+            '若不是故意改造，建议换 dump。' % (dump_sak, card['sak']))
+    size = cap
+    log('目标卡 UID=%s  %s，容量的确匹配，写入 %d 字节' % (card['uid'], card['type'], size))
     tmp = os.path.join(DUMPS, '_write.mfd')
     with open(tmp, 'wb') as f:
-        f.write(data[:size].ljust(size, b'\x00'))
+        f.write(data[:size])
     # 目标卡不一定是空白卡：写过的卡密钥已被改成厂商密钥，出厂密钥认证不过。
     # 先用出厂密钥探测，不行再拿源 dump 的密钥试——两条覆盖空白卡和已写卡。
     probe = os.path.join(DUMPS, '_probe.mfd')
@@ -396,15 +424,22 @@ def do_write(params):
                         ('源卡密钥', tmp)):
         log('探测目标卡：用%s认证 ...' % label)
         rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand, 'f'], timeout=240)
-        if rc_p == 0 and os.path.exists(probe) and os.path.getsize(probe) >= 1024:
+        if rc_p == 0 and os.path.exists(probe):
+            got = os.path.getsize(probe)
             kf, kf_label = cand, label
             with LOCK:
                 JOB['progress'] = max(JOB['progress'], 25)
-            log('  认证通过（%s）' % label)
+            log('  认证通过（%s），读到 %d 字节' % (label, got))
+            # 认证过了但读不满：卡实际没有 dump 里那么多扇区（见过 4K 文件写 8 扇区卡）
+            if got < size:
+                raise RuntimeError(
+                    '这张卡比 dump 小：dump 有 %d 字节（%s），卡上只读到 %d 字节（约 %d 个扇区）。\n'
+                    '常见于把 4K 的 dump 往 1K/8 扇区的卡上写，写进去也是半残的卡，已中止。'
+                    % (size, NAME[size], got, got // 64))
             break
         log('  这套密钥用不上，换下一套')
     if not kf:
-        raise RuntimeError('目标卡两套密钥都认证不上：它不是 MIFARE Classic 1K，'
+        raise RuntimeError('目标卡的密钥试不出来：它不是 MIFARE Classic，'
                            '或者密钥被改成了别的值（这种卡无法直接重写）')
 
     # UID 一律尝试写入：魔术卡（CUID/FUID）能改，普通卡 block 0 只读、写不进去，
@@ -690,8 +725,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not os.path.exists(path):
                     return self._send(200, {'error': '文件不存在：' + path})
                 sz = os.path.getsize(path)
-                if sz not in (1024, 4096):
-                    return self._send(200, {'error': 'dump 大小 %d 字节，不是 1024/4096 的 M1 镜像' % sz})
+                if sz not in (320, 1024, 4096):
+                    return self._send(200, {'error': 'dump 大小 %d 字节，不是 MIFARE Classic 的完整镜像'
+                                                     '（应为 320 / 1024 / 4096 字节）' % sz})
                 return self._send(200, {'path': path, 'size': sz})
             if p == '/api/import':
                 r = subprocess.run(['osascript', '-e',

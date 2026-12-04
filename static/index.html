@@ -194,7 +194,7 @@ pre.hex .off{color:#55647c}
   </div>
 
 <script>
-let JOBID = 0, TIMER = null, LAST = null, CURFILE = '';
+let JOBID = 0, TIMER = null, LAST = null, CURFILE = '', CURCAP = 0;
 
 function win(a){ try { window.webkit.messageHandlers.app.postMessage(a); } catch(e) {} }
 
@@ -362,6 +362,7 @@ function applyResult(r){
     if(r.file) CURFILE = r.file;
     renderSectors(r.dump||'', Object.keys(r.keys||{}).length);
     setBusy(false);   // 任务结束：写卡按钮此时才该亮
+    if(r.need) CURCAP = r.need * 16;
     if(r.blocks !== undefined){
       const el = document.getElementById('iSec');
       el.textContent = r.blocks + '/' + r.need + ' 块';
@@ -434,6 +435,13 @@ async function doWrite(){
   const p = await api('/api/pickdump', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
   if(p && p.cancelled) return;
   if(!p || !p.path){ alert((p && p.error) || '没有选择 dump 文件'); return; }
+  const CAPNAME = {320:'Mini (320B)', 1024:'1K', 4096:'4K'};
+  if(CURCAP && p.size && p.size !== CURCAP){
+    alert(`文件和卡不匹配，没有开始写入：\n\n  dump：${p.size} 字节（${CAPNAME[p.size] || '未知' }）\n  当前卡：${CURCAP} 字节（${CAPNAME[CURCAP] || '未知'}）\n\n` +
+          (p.size > CURCAP ? 'dump 比这张卡大，写进去会被截断。' : 'dump 比这张卡小，剩下扇区会留空。') +
+          '\n请换成与这张卡容量一致的 dump。');
+    return;
+  }
   const target = document.getElementById('iUid').textContent;
   if(!confirm(`即将把\n${p.path}\n\n写入当前卡（UID: ${target}）\n同时会尝试写入 UID——只有魔术卡（CUID/FUID）能改，普通卡会被拒绝。\n\n确认继续？`)) return;
   setBusy(true);

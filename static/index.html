@@ -98,6 +98,7 @@ pre.hex{margin:0;font-family:var(--mono);font-size:12px;line-height:1.65;color:#
   max-height:330px;overflow:auto;background:#0a0e16;border:1px solid var(--line);border-radius:10px;padding:12px 14px}
 pre.hex .tr{color:#7ee0b8}
 pre.hex .off{color:#55647c}
+.logbox .stg{color:#7ee0ff;font-weight:600}
 .logbox{flex:1;min-height:110px;border:1px solid var(--line);border-radius:8px;background:#080b11;display:flex;overflow:hidden}
 .side .log{height:auto;flex:1;border:0;border-radius:0}
 .sectable{width:100%;border-collapse:collapse;font-size:13px}
@@ -194,7 +195,7 @@ pre.hex .off{color:#55647c}
   </div>
 
 <script>
-let JOBID = 0, TIMER = null, LAST = null, CURFILE = '', CURCAP = 0;
+let JOBID = 0, TIMER = null, LAST = null, CURFILE = '', CURCAP = 0, CURPHASE = '';
 
 function win(a){ try { window.webkit.messageHandlers.app.postMessage(a); } catch(e) {} }
 
@@ -320,18 +321,22 @@ function poll(){
     document.getElementById('bar').style.width = pct + '%';
     const el = JOBT0 ? Math.round((Date.now()-JOBT0)/1000) : 0;
     if(j.state==='running'){
-      // 当前动作直接取日志最后一条，比一个干巴巴的百分比有用
-      document.getElementById('pmeta').textContent = (j.log && j.log.length) ? j.log[j.log.length-1] : '准备中…';
+      // 这里只显示大类（找卡 / 破解密钥 / 写卡 / 回读校验），细节留在日志里
+      CURPHASE = j.phase || '';
+      document.getElementById('pmeta').textContent = CURPHASE ? ('正在' + CURPHASE) : '准备中…';
       document.getElementById('ptime').textContent = '已用 ' + el + ' 秒';
     } else if(j.state==='done'){
-      document.getElementById('pmeta').textContent = (j.log && j.log.length) ? j.log[j.log.length-1] : '完成';
+      document.getElementById('pmeta').textContent = CURPHASE ? ('已完成：' + CURPHASE) : '完成';
       document.getElementById('ptime').textContent = '用时 ' + el + ' 秒';
     } else if(j.state==='error'){
       document.getElementById('pmeta').textContent = ''; document.getElementById('ptime').textContent = '';
     }
     const log = document.getElementById('log');
     if(j.log && j.log.length){
-      log.innerHTML = j.log.map(l=>esc(l)).join('\n');
+      log.innerHTML = j.log.map(l=>{
+      const e = esc(l);
+      return l.includes('【') ? '<span class="stg">' + e + '</span>' : e;
+    }).join('\n');
       log.scrollTop = log.scrollHeight;
       if(log.classList.contains('closed') && j.state==='running') log.classList.remove('closed');
     }

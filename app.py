@@ -27,8 +27,8 @@ def get_dev():
 os.makedirs(DUMPS, exist_ok=True)
 
 LOCK = threading.Lock()
-JOB = {'id': 0, 'state': 'idle', 'log': [], 'progress': 0, 'result': None, 'error': None,
-       'cancel': False}
+JOB = {'id': 0, 'state': 'idle', 'log': [], 'progress': 0, 'phase': '',
+       'result': None, 'error': None, 'cancel': False}
 STATE = {'last_dump': None, 'last_keys': {}, 'last_card': None}
 STATUS_CACHE = {'t': 0, 'fw': None}
 
@@ -42,12 +42,19 @@ def log(msg):
     print(line, flush=True)
 
 
+def stage(name):
+    """进度条下方只显示这一类粗粒度阶段，细节全在日志里。"""
+    with LOCK:
+        JOB['phase'] = name
+    log('【%s】' % name)
+
+
 def start_job(fn):
     with LOCK:
         if JOB['state'] == 'running':
             return False
         JOB.update({'id': JOB['id'] + 1, 'state': 'running', 'log': [], 'progress': 0,
-                    'result': None, 'error': None, 'cancel': False})
+                    'phase': '', 'result': None, 'error': None, 'cancel': False})
     threading.Thread(target=_run, args=(fn,), daemon=True).start()
     return True
 
@@ -124,8 +131,12 @@ def advance(lo, hi, expected, poll=0.4):
         time.sleep(poll)
 
 
+KEEP_HINTS = ('error', 'abort', 'fail', 'done', 'found', 'written', 'complete',
+              'timeout', 'refused', 'denied')
+
+
 def run_tool(cmd, timeout=1800):
-    log('$ ' + ' '.join(os.path.basename(c) if i == 0 else c for i, c in enumerate(cmd)))
+    """跑外部工具。日志里只留关键行——整条命令和逐块输出对使用者没意义。"""
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          env=tool_env(), bufsize=1, universal_newlines=True,
                          errors='replace')
@@ -141,8 +152,9 @@ def run_tool(cmd, timeout=1800):
             else:
                 dup, last = 0, line
             noisy = ('NP_ACTIVATE_FIELD' in line or 'error code=0x08' in line)
-            if not (noisy and dup > 3) and dup <= 2 and not line.startswith('[Key:'):
-                log('  ' + line[:300])
+            keep = any(k in line.lower() for k in KEEP_HINTS)
+            if keep and not (noisy and dup > 1) and dup <= 1:
+                log('  ' + line[:110])
         if JOB.get('cancel'):
             p.kill()
             break
@@ -238,12 +250,12 @@ def do_read():
         log('读卡器异常: %s' % e)
     if not fw:
         raise RuntimeError('读卡器没有响应（串口掉线）。请把 USB 转接头拔下来、等 2 秒再插上，然后重试。')
-    log('读卡器: %s' % fw)
-    log('扫描卡片 ...')
+    log('读卡器正常（%s）' % fw)
+    stage('找卡')
     card = scan_card()
     if not card:
         raise RuntimeError('没有检测到卡片，请把卡放到模块线圈上')
-    log('UID=%s  %s' % (card['uid'], card['type']))
+    log('找到卡：%s  %s' % (card['uid'], card['type']))
     STATE['last_card'] = card
     if card['sak'] == 0x20:
         raise RuntimeError('这是 CPU 卡（ISO14443-4），PN532 无法破解/复制')
@@ -255,7 +267,7 @@ def do_read():
 
     with LOCK:
         JOB['progress'] = 12
-    log('第一步：默认密钥 + 嵌套攻击 ...')
+    stage('破解密钥（最慢的一步）')
     if not MFOC:
         raise RuntimeError('mfoc 未找到：先运行 scripts/install_deps.sh（会编译到 bin/mfoc）')
     exp = _expected('mfoc_%d' % need, 40.0)
@@ -265,7 +277,7 @@ def do_read():
     rc, lines = run_tool([MFOC, '-O', tmp, '-P', '100'], timeout=2400)
     bk = parse_block_keys(lines)
     if len(bk) < need and not any('Tag has been removed' in l for l in lines):
-        log('第一次读取中断（%d/%d 块），2 秒后重试一次 ...' % (len(bk), need))
+        log('读到一半断了（%d/%d 块），重试一次' % (len(bk), need))
         time.sleep(2)
         rc, lines = run_tool([MFOC, '-O', tmp, '-P', '100'], timeout=2400)
         bk = parse_block_keys(lines)
@@ -273,23 +285,23 @@ def do_read():
         _record('mfoc_%d' % need, time.time() - t_mfoc)
     with LOCK:
         JOB['progress'] = max(JOB['progress'], 85)
-    log('已读取 %d/%d 块（用时 %.0f 秒）' % (len(bk), need, time.time() - t_mfoc))
+    log('已拿到 %d/%d 块（%.0f 秒）' % (len(bk), need, time.time() - t_mfoc))
     if any('Tag has been removed' in l for l in lines):
         raise RuntimeError('卡片中途离开感应区了。把卡贴紧线圈（不要悬空、不要移动），再点一次读取。')
 
     if len(bk) < need and not JOB.get('cancel'):
         if os.environ.get('NFC_ALLOW_MFCUK') != '1':
-            log('DarkSide（mfcuk）在这颗 PN532 固件上不可用，已跳过；只剩 %d/%d 块没读到。' % (need - len(bk), need))
+            log('DarkSide 在这颗固件上跑不了，跳过；还差 %d/%d 块' % (need - len(bk), need))
         elif not MFCUK:
-            log('mfcuk 未安装，跳过 DarkSide 攻击')
+            log('没装 mfcuk，跳过 DarkSide')
         else:
-            log('第二步：mfcuk DarkSide 攻击（所有密钥未知时需要，可能几分钟）...')
+            stage('DarkSide 攻击（可能几分钟）')
             tmp2 = os.path.join(DUMPS, '_tmp2.mfd')
             time.sleep(0.8)
             rc2, out2 = run_tool([MFCUK, '-C', '-R', '0:A', '-o', tmp2,
                                   '-M', '8' if card['sak'] != 0x18 else '24'], timeout=2400)
             if any('connecting to NFC reader' in l for l in out2):
-                log('读卡器没响应，重启连接后重试一次 ...')
+                log('读卡器没响应，重连后再试')
                 time.sleep(2.0)
                 rc2, out2 = run_tool([MFCUK, '-C', '-R', '0:A', '-o', tmp2,
                                       '-M', '8' if card['sak'] != 0x18 else '24'], timeout=2400)
@@ -298,12 +310,12 @@ def do_read():
                 rec = pn532.parse_keys_from_dump(open(tmp2, 'rb').read()[:1024])
                 known = find_key_for_any(rec)
             if known:
-                log('mfcuk 恢复出密钥 %s，继续用 mfoc 扩展 ...' % known)
+                log('DarkSide 拿回一把密钥 %s，继续扩展' % known)
                 rc, lines = run_tool([MFOC, '-O', tmp, '-P', '200', '-k', known.lower()],
                                      timeout=2400)
                 bk.update(parse_block_keys(lines))
             else:
-                log('mfcuk 没有恢复出密钥')
+                log('DarkSide 也没拿到密钥')
 
     if len(bk) == 0:
         raise RuntimeError('没有读到任何数据块：所有密钥都试过且自动破解失败。这张卡可能不是普通 M1（MIFARE Plus/CPU 卡），或者密钥被厂商自定义。')
@@ -319,7 +331,7 @@ def do_read():
     for b, k in bk.items():
         s = sector_of_block(b, card['sak'])
         keys[s] = k
-    log('破解完成：%d/%d 块，%d 个扇区有密钥' % (len(bk), need, len(keys)))
+    log('破解完成：%d/%d 块' % (len(bk), need))
     with LOCK:
         JOB['progress'] = 85
 
@@ -330,7 +342,7 @@ def do_read():
     with open(fn + '.json', 'w') as f:
         json.dump({'card': card, 'keys': {str(s): [k.upper(), 'A'] for s, k in sorted(keys.items())}}, f)
     STATE['last_dump'] = fn
-    log('已读取到临时文件 %s（需要保留请点「另存为」）' % fn)
+    log('数据已就绪（要留存点「保存为 dump…」）')
     return {'file': os.path.basename(fn), 'path': fn, 'card': card, 'dump': dump.hex(),
             'size': size, 'blocks': len(bk), 'need': need, 'complete': len(bk) >= need,
             'keys': {str(s): [k.upper(), 'A'] for s, k in sorted(keys.items())}}
@@ -372,10 +384,12 @@ def do_write(params):
     if not name:
         raise RuntimeError('没有选择 dump 文件')
     path = resolve(name)
+    stage('检查 dump 文件')
     data = open(path, 'rb').read()
     data, fixed = fix_trailers(data)
     if fixed:
-        log('已将 %d 个扇区读保护的 Key A 用 Key B 回填（防止新卡 Key A 变全零）' % fixed)
+        log('修补了 %d 个扇区的 Key A（防止新卡 Key A 变全零）' % fixed)
+    stage('找目标卡')
     card = scan_card()
     if not card:
         raise RuntimeError('没有检测到目标卡，请把要写入的卡放到线圈上')
@@ -405,10 +419,10 @@ def do_write(params):
     # 容量虽然凑得上，写进去也是错卡，日志里明确提示（不拦，可能是魔术卡改造过）。
     dump_sak = data[5]
     if dump_sak != card['sak']:
-        log('提示：dump 里记录的 SAK=0x%02X，目标卡报 0x%02X，两者不是同一种卡——'
-            '若不是故意改造，建议换 dump。' % (dump_sak, card['sak']))
+        log('提醒：dump 是 0x%02X 的卡，这张是 0x%02X，不是同一种卡（故意改造可忽略）'
+            % (dump_sak, card['sak']))
     size = cap
-    log('目标卡 UID=%s  %s，容量的确匹配，写入 %d 字节' % (card['uid'], card['type'], size))
+    log('容量匹配：%s（%d 字节）' % (NAME[size], size))
     tmp = os.path.join(DUMPS, '_write.mfd')
     with open(tmp, 'wb') as f:
         f.write(data[:size])
@@ -422,14 +436,14 @@ def do_write(params):
     kf, kf_label = None, None
     for label, cand in (('出厂密钥 FFFFFFFFFFFF', ensure_blank_keys()),
                         ('源卡密钥', tmp)):
-        log('探测目标卡：用%s认证 ...' % label)
+        log('试密钥：%s' % label)
         rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand, 'f'], timeout=240)
         if rc_p == 0 and os.path.exists(probe):
             got = os.path.getsize(probe)
             kf, kf_label = cand, label
             with LOCK:
                 JOB['progress'] = max(JOB['progress'], 25)
-            log('  认证通过（%s），读到 %d 字节' % (label, got))
+            log('  对上了（%s）' % label)
             # 认证过了但读不满：卡实际没有 dump 里那么多扇区（见过 4K 文件写 8 扇区卡）
             if got < size:
                 raise RuntimeError(
@@ -437,7 +451,7 @@ def do_write(params):
                     '常见于把 4K 的 dump 往 1K/8 扇区的卡上写，写进去也是半残的卡，已中止。'
                     % (size, NAME[size], got, got // 64))
             break
-        log('  这套密钥用不上，换下一套')
+        log('  不对，换下一套')
     if not kf:
         raise RuntimeError('目标卡的密钥试不出来：它不是 MIFARE Classic，'
                            '或者密钥被改成了别的值（这种卡无法直接重写）')
@@ -445,7 +459,8 @@ def do_write(params):
     # UID 一律尝试写入：魔术卡（CUID/FUID）能改，普通卡 block 0 只读、写不进去，
     # 回读对比能直接看出来，所以不需要让用户在界面上做选择。
     mode = 'W'
-    log('开始写卡（含 UID，使用%s）...' % kf_label)
+    stage('写卡')
+    log('正在写卡（含 UID，用%s）' % kf_label)
     # 末尾的 f = force：nfc-mfclassic 会拿 keys.mfd 里的 UID 和目标卡比对，
     # 密钥文件的 UID 往往和目标卡不同，不加 f 会直接 Aborting。
     rc, lines = run_tool([MFCLASSIC, mode, 'a', 'u', tmp, kf, 'f'], timeout=900)
@@ -457,13 +472,14 @@ def do_write(params):
     _record('write_%d' % size, time.time() - t_w)
     with LOCK:
         JOB['progress'] = 70
-    log('写卡完成（用时 %.0f 秒），请拿卡去门禁上试' % (time.time() - t_w))
+    log('写卡完成（%.0f 秒），可以拿去门禁上试' % (time.time() - t_w))
     if not params.get('verify', True):
-        log('已跳过回读校验（界面没勾「写入后校验」）')
+        log('跳过回读校验（没勾「写入后校验」）')
         with LOCK:
             JOB['progress'] = 100
         return {'verified': None, 'verify_skipped': True, 'uid_wrote': None, 'card': card}
 
+    stage('回读校验')
     chk = os.path.join(DUMPS, '_verify.mfd')
     t_v = time.time()
     threading.Thread(target=advance, args=(70, 97, _expected('verify', 25.0)), daemon=True).start()
@@ -478,7 +494,7 @@ def do_write(params):
         if rc_v == 0 and os.path.exists(chk) and os.path.getsize(chk) >= size:
             break
         if attempt == 1:
-            log('回读没成功，2 秒后重试一次 ...')
+            log('回读没成功，重试一次')
             time.sleep(2)
     ver = None
     if os.path.exists(chk) and os.path.getsize(chk) >= size:
@@ -486,7 +502,7 @@ def do_write(params):
     _record('verify', time.time() - t_v)
 
     if ver is None:
-        log('回读失败：写卡已完成，但校验没读到卡（卡可能被挪走了）')
+        log('回读失败：没读到卡（卡可能被挪走了）')
         with LOCK:
             JOB['progress'] = 100
         return {'verified': None, 'uid_wrote': None, 'card': card}
@@ -500,11 +516,11 @@ def do_write(params):
         return blk[0:10] if blk[0] == 0x88 else blk[0:4]
     uid_src, uid_now = uid_part(data[:16]), uid_part(ver[:16])
     uid_ok = bool(uid_now) and uid_now == uid_src
-    log('回读校验：%s' % ('一致 ✓' if same else '数据不一致（部分块没写进去，或密钥被改）'))
-    log('UID 校验：dump=%s  卡上=%s' % (
+    log('数据校验：%s' % ('一致 ✓' if same else '不一致——有块没写进去，或密钥被改'))
+    log('UID 对比：dump %s / 卡上 %s' % (
         ' '.join('%02X' % b for b in uid_src), ' '.join('%02X' % b for b in uid_now)))
     if not uid_ok:
-        log('注意：UID 没写进去——这张卡不是魔术卡（普通卡 block 0 只读）。门禁若校验 UID，这张卡刷不开门。')
+        log('UID 没写进去：这张不是魔术卡（普通卡 block 0 只读），门禁若校验 UID 就刷不开')
     return {'verified': same, 'uid_wrote': uid_ok, 'card': card}
 
 
@@ -512,12 +528,14 @@ def do_write(params):
 def do_format(params):
     """把卡抹成空白状态：数据全 00，16 个扇区密钥恢复 FFFFFFFFFFFF，ACL 恢复默认。
     用 nfc-mfclassic 的 f（format）模式，A/B 各跑一遍再补一遍，覆盖混合密钥的卡。"""
+    stage('找卡')
     card = scan_card()
     if not card:
         raise RuntimeError('没有检测到卡，请把要抹除的卡放到线圈上')
     if card['sak'] == 0x20:
         raise RuntimeError('这是 CPU 卡（ISO14443-4），不能格式化')
-    log('目标卡 UID=%s  %s' % (card['uid'], card['type']))
+    log('找到卡：%s  %s' % (card['uid'], card['type']))
+    stage('确认密钥')
     size = 4096 if card['sak'] == 0x18 else 1024
 
     zero = os.path.join(DUMPS, '_zero.mfd')
@@ -529,7 +547,7 @@ def do_format(params):
     blank = ensure_blank_keys()
     kf, kf_label = None, None
     for label, cand in (('出厂密钥 FFFFFFFFFFFF', blank),):
-        log('探测目标卡：用%s认证 ...' % label)
+        log('试密钥：%s' % label)
         rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand, 'f'], timeout=240)
         if rc_p == 0 and os.path.exists(probe) and os.path.getsize(probe) >= size:
             kf, kf_label = cand, label
@@ -540,41 +558,44 @@ def do_format(params):
             if not f_.endswith('.mfd') or f_.startswith('_'):
                 continue
             cand = os.path.join(DUMPS, f_)
-            log('探测目标卡：用 %s 里的密钥认证 ...' % f_)
+            log('试 %s 里的密钥' % f_)
             rc_p, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', probe, cand, 'f'], timeout=240)
             if rc_p == 0 and os.path.exists(probe) and os.path.getsize(probe) >= size:
                 kf, kf_label = cand, f_
                 break
     if not kf:
         raise RuntimeError('这张卡的密钥试不出来，无法格式化（可能不是 M1 卡，或密钥未知）')
-    log('使用 %s 的密钥开始抹除' % kf_label)
+    stage('抹除')
+    log('用 %s 认证成功，开始抹除' % kf_label)
 
     t_f = time.time()
     threading.Thread(target=advance, args=(5, 88, _expected('format_%d' % size, 25.0)), daemon=True).start()
     for i, kt in enumerate(('A', 'B'), 1):
-        log('第 %d/3 遍：format Key %s ...' % (i, kt))
+        log('第 %d/3 遍：用 Key %s 抹' % (i, kt))
         rc, lines = run_tool([MFCLASSIC, 'f', kt, 'u', zero, kf, 'f'], timeout=600)
-        log('  返回码 %d' % rc)
+        log('  %s' % ('这一遍成功' if rc == 0 else '这一遍有块没抹动（返回码 %d）' % rc))
         with LOCK:
             JOB['progress'] = max(JOB['progress'], 35 * i)
-    log('第 3/3 遍：用出厂密钥补扫 ...')
+    log('第 3/3 遍：出厂密钥补扫')
     run_tool([MFCLASSIC, 'f', 'A', 'u', zero, blank, 'f'], timeout=600)
 
     _record('format_%d' % size, time.time() - t_f)
     with LOCK:
         JOB['progress'] = 90
-    log('回读验证 ...')
+    stage('回读验证')
+    log('读一遍确认')
     chk = os.path.join(DUMPS, '_verify.mfd')
     rc, lines = run_tool([MFCLASSIC, 'r', 'a', 'u', chk, blank, 'f'], timeout=240)
     data = open(chk, 'rb').read()[:size] if os.path.exists(chk) else b''
     if not data:
-        log('回读失败：卡没有响应')
+        log('回读失败：没读到卡')
         return {'ok': False, 'card': card}
     dirty = [i for i in range(1, len(data) // 16)
              if any(data[i * 16:(i + 1) * 16])]
     ok = not dirty
-    log('回读结果：%s' % ('全部为 00，密钥已恢复出厂值 ✓' if ok
-                        else '仍有 %d 个块没清掉：%s' % (len(dirty), dirty[:12])))
+    log('结果：%s' % ('全部为 00，密钥回到出厂值 ✓' if ok
+                     else '还有 %d 个块没清掉（%s）' % (len(dirty),
+                                                     ','.join(str(i) for i in dirty[:8]))))
     return {'ok': ok, 'card': card, 'dirty': dirty[:24]}
 
 
@@ -661,8 +682,8 @@ class Handler(BaseHTTPRequestHandler):
     def _job(self):
         with LOCK:
             return {'id': JOB['id'], 'state': JOB['state'], 'log': list(JOB['log']),
-                    'progress': JOB['progress'], 'result': JOB['result'],
-                    'error': JOB['error']}
+                    'progress': JOB['progress'], 'phase': JOB['phase'],
+                    'result': JOB['result'], 'error': JOB['error']}
 
     def do_POST(self):
         p = urlparse(self.path).path

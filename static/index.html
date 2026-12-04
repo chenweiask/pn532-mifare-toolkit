@@ -158,14 +158,18 @@ pre.hex .off{color:#55647c}
       </div>
 
       <div class="card" id="dataCard">
-        <h2>卡数据 <span class="hint" id="dataHint">未读取</span></h2>
+        <h2 style="display:flex;align-items:center;gap:10px">卡片数据
+          <span class="hint" id="dataHint" style="white-space:nowrap">未读取</span>
+          <button class="btn" id="btnSaveData" onclick="doSaveData()" disabled
+                  style="margin-left:auto;width:auto;flex:none;padding:5px 12px;font-size:12px;white-space:nowrap">保存为 dump…</button>
+        </h2>
         <table class="sectable"><tbody id="sectors"></tbody></table>
       </div>
     </div>
   </div>
 
 <script>
-let JOBID = 0, TIMER = null, LAST = null;
+let JOBID = 0, TIMER = null, LAST = null, CURFILE = '';
 
 function win(a){ try { window.webkit.messageHandlers.app.postMessage(a); } catch(e) {} }
 
@@ -200,8 +204,20 @@ async function refreshStatus(){
 }
 
 
+async function doSaveData(){
+  const file = CURFILE || (LAST && (LAST.file || LAST.name)) || null;
+  if(!file){ alert('还没有读到卡片数据'); return; }
+  const r = await api('/api/saveas', {method:'POST', headers:{'Content-Type':'application/json'},
+                                      body: JSON.stringify({file: file})});
+  if(r.ok){
+    alert('已保存到\n' + r.path);
+  } else {
+    alert(r.error || '保存失败');
+  }
+}
+
 async function doSaveAs(){
-  const file = (LAST && (LAST.file || LAST.name)) || null;
+  const file = CURFILE || (LAST && (LAST.file || LAST.name)) || null;
   if(!file){ alert('还没有读到数据'); return; }
   const r = await api('/api/saveas', {method:'POST', headers:{'Content-Type':'application/json'},
                                       body: JSON.stringify({file: file})});
@@ -265,6 +281,7 @@ function renderSectors(hex, have){
   });
   box.innerHTML = out;
   document.getElementById('dataHint').textContent = hex ? (Math.round(hex.length/2) + ' 字节') : '未读取';
+  document.getElementById('btnSaveData').disabled = !hex;
   if(hex) document.getElementById('iSec').textContent = (have||0) + ' / ' + layout.length;
 }
 
@@ -313,6 +330,7 @@ function applyResult(r){
     document.getElementById('iType').textContent = r.card.type;
     document.getElementById('iAtqa').textContent = r.card.atqa + ' / ' + r.card.sak.toString(16).padStart(2,'0').toUpperCase();
     HAS_CARD = true;
+    if(r.file) CURFILE = r.file;
     renderSectors(r.dump||'', Object.keys(r.keys||{}).length);
     setBusy(false);   // 任务结束：写卡按钮此时才该亮
     if(r.blocks !== undefined){

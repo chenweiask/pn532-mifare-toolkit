@@ -86,15 +86,16 @@ pre.hex .tr{color:#7ee0b8}
 pre.hex .off{color:#55647c}
 .logbox{flex:1;min-height:110px;border:1px solid var(--line);border-radius:8px;background:#080b11;display:flex;overflow:hidden}
 .side .log{height:auto;flex:1;border:0;border-radius:0}
-.sec{border-bottom:1px solid var(--line)}
-.sec:last-child{border-bottom:0}
-.sech{display:flex;align-items:center;gap:10px;padding:7px 4px;cursor:pointer;font-size:13px}
-.sech:hover{background:#0e1420}
-.sech .snum{width:74px;color:var(--dim)}
-.sech .skind{flex:1;color:#93a3bd}
-.sech .sarrow{color:var(--dim);font-size:11px;transition:transform .15s}
+.sectable{width:100%;border-collapse:collapse;font-size:13px}
+.sectable th{text-align:left;font-weight:600;color:var(--dim);font-size:11px;letter-spacing:1px;
+  padding:0 8px 8px;border-bottom:1px solid var(--line);text-transform:uppercase}
+.sec td{padding:7px 8px;border-bottom:1px solid var(--line);color:#93a3bd}
+.sec:hover td{background:#0e1420;cursor:pointer}
+.sec .snum{color:#c9d6e8;font-variant-numeric:tabular-nums}
+.sec .addr{font-family:var(--mono);font-size:11.5px;color:#6f829e}
+.sec .sarrow{color:var(--dim);font-size:11px;float:right;transition:transform .15s}
 .sec.open .sarrow{transform:rotate(90deg)}
-.secb{padding:2px 4px 10px 84px}
+.secbody td{border-bottom:1px solid var(--line);padding:2px 8px 10px 28px}
 .blk{display:flex;gap:10px;font-family:var(--mono);font-size:11.5px;line-height:1.7;white-space:pre;color:#8fa1b8}
 .blk .bno{color:#5b6b85;flex:none;width:64px}
 .blk code{color:#c9d6e8}
@@ -155,12 +156,10 @@ pre.hex .off{color:#55647c}
 
       <div class="card" id="dataCard">
         <h2>卡数据 <span class="hint" id="dataHint">未读取</span></h2>
-        <div id="sectors"></div>
-      </div>
-
-      <div class="card" id="hexCard" style="display:none">
-        <h2>数据 <span class="hint" id="hexName"></span></h2>
-        <pre class="hex" id="hex"></pre>
+        <table class="sectable"><thead><tr>
+          <th style="width:96px">扇区</th><th style="width:132px">地址</th>
+          <th style="width:160px">加密形式</th><th style="width:100px">是否破解</th>
+        </tr></thead><tbody id="sectors"></tbody></table>
       </div>
     </div>
   </div>
@@ -216,8 +215,6 @@ async function showDump(name){
   LAST = d;
   const n = (d.hex||'').length/2;
   renderSectors(d.hex||'', Object.keys(d.keys||{}).length);
-  renderHex(d.hex, name);
-  document.getElementById('hexName').textContent = name;
 }
 
 // 1K：16 扇区 × 4 块；4K：前 32 扇区 × 4 块 + 8 扇区 × 16 块
@@ -240,9 +237,9 @@ function renderSectors(hex, have){
   const b = bytes(hex||'');
   let out = '';
   layout.forEach((sec, idx)=>{
+    if(hex && sec.start*16 >= hex.length/2) return;   // 数据不够长就不画多余的扇区
     const trailer = b.slice((sec.start+sec.count-1)*16, (sec.start+sec.count)*16);
     const readable = trailer.length === 16;
-    // 扇区尾块的 Key A（前 6 字节）全 FF 就是出厂未加密
     const keyA = trailer.slice(0, 6).join('');
     const enc = readable ? (keyA !== 'FFFFFFFFFFFF') : null;
     let body = '';
@@ -255,37 +252,26 @@ function renderSectors(hex, have){
         body += `<div class="blk"><span class="bno">块 ${sec.start+k}${tag?' '+tag:''}</span><code>${row.join(' ')}</code><span class="asc">${ascii}</span></div>`;
       }
     }
-    const stat = readable
-      ? `<span class="badge ok">已读取</span>`
-      : `<span class="badge no">未读取</span>`;
+    const from = sec.start*16, to = (sec.start+sec.count)*16 - 1;
+    const addr = readable ? `0x${from.toString(16).toUpperCase().padStart(4,'0')}–0x${to.toString(16).toUpperCase().padStart(4,'0')}` : '—';
     const encTxt = enc === null ? '—' : (enc ? '<span style="color:var(--warn)">自定义密钥</span>' : '出厂密钥');
-    out += `<div class="sec" data-s="${idx}">
-      <div class="sech" onclick="this.parentNode.classList.toggle('open');this.nextElementSibling.hidden=!this.parentNode.classList.contains('open')">
-        <span class="snum">扇区 ${idx}</span>
-        <span class="skind">${encTxt}</span>
-        ${stat}
-        <span class="sarrow">▸</span>
-      </div>
-      <div class="secb" hidden>${body || '<div class="blk"><span class="bno">—</span><code>未读取</code></div>'}</div>
-    </div>`;
+    out += `<tr class="sec" data-s="${idx}">
+      <td class="snum" onclick="toggleSec(this)">扇区 ${idx}<span class="sarrow">▸</span></td>
+      <td class="addr" onclick="toggleSec(this)">${addr}</td>
+      <td onclick="toggleSec(this)">${encTxt}</td>
+      <td>${readable ? '<span class="badge ok">已破解</span>' : '<span class="badge no">未破解</span>'}</td>
+    </tr>
+    <tr class="secbody" hidden><td colspan="4">${body || '<div class="blk"><span class="bno">—</span><code>未读取</code></div>'}</td></tr>`;
   });
   box.innerHTML = out;
   document.getElementById('dataHint').textContent = hex ? (Math.round(hex.length/2) + ' 字节') : '未读取';
   if(hex) document.getElementById('iSec').textContent = (have||0) + ' / ' + layout.length;
 }
 
-function renderHex(hex, name){
-  const b = [];
-  for(let i=0;i<hex.length;i+=2) b.push(hex.slice(i,i+2).toUpperCase());
-  let out = '';
-  for(let blk=0; blk*16 < b.length; blk++){
-    const line = b.slice(blk*16, blk*16+16).join(' ');
-    const ascii = b.slice(blk*16, blk*16+16).map(x=>{const c=parseInt(x,16);return (c>=32&&c<127)?String.fromCharCode(c):'.';}).join('');
-    out += `<span class="off">${String(blk).padStart(3,'0')}</span>  ${line.padEnd(47,' ')}  ${ascii}\n`;
-  }
-  document.getElementById('hex').innerHTML = out;
-  document.getElementById('hexCard').style.display='block';
-  document.getElementById('hexName').textContent = name || '';
+function toggleSec(td){
+  const tr = td.parentNode, next = tr.nextElementSibling;
+  tr.classList.toggle('open');
+  next.hidden = !tr.classList.contains('open');
 }
 
 let JOBT0 = null;
@@ -341,7 +327,6 @@ function applyResult(r){
       el.style.color = r.complete ? 'var(--ok)' : 'var(--warn)';
     }
   }
-  if(r.dump) renderHex(r.dump, r.file||'');
   if(r.file) { document.getElementById('curFile').textContent = '当前：' + r.file; }
   if(r.verified !== undefined){
     let msg = '写卡完成，回读校验：' + (r.verified ? '一致 ✓' : '不一致 ✗');

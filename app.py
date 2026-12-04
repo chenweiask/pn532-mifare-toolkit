@@ -427,14 +427,35 @@ def do_write(params):
     chk = os.path.join(DUMPS, '_verify.mfd')
     t_v = time.time()
     threading.Thread(target=advance, args=(70, 97, _expected('verify', 25.0)), daemon=True).start()
-    run_tool([MFOC, '-O', chk, '-P', '30'], timeout=600)
-    _record('verify', time.time() - t_v)
+    # 回读优先用刚认证成功的那套密钥直接读（快、确定），不行再退回 mfoc。
+    # 之前只看 mfoc 有没有生成文件，它中途失败时留下 0 字节文件，
+    # 于是每次都被判成「数据不一致 / UID 没写进去」——实际卡是写成功的。
+    rc_v, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', chk, kf, 'f'], timeout=300)
+    if rc_v != 0 or not os.path.exists(chk) or os.path.getsize(chk) < size:
+        run_tool([MFOC, '-O', chk, '-P', '30'], timeout=600)
     ver = None
-    if os.path.exists(chk):
+    if os.path.exists(chk) and os.path.getsize(chk) >= size:
         ver = open(chk, 'rb').read()[:size]
-    same = ver == data[:size] if ver else False
-    uid_ok = bool(ver) and ver[:16] == data[:16]
-    log('回读校验：%s' % ('一致 ✓' if same else '不一致（可能密钥已改，或有块写入失败）'))
+    _record('verify', time.time() - t_v)
+
+    if ver is None:
+        log('回读失败：写卡已完成，但校验没读到卡（卡可能被挪走了）')
+        with LOCK:
+            JOB['progress'] = 100
+        return {'verified': None, 'uid_wrote': None, 'card': card}
+
+    same = ver == data[:size]
+    # 只比 UID 本身（4 字节；7 字节级联卡取到 BCC 前）。块 0 的 BCC 和第 5~15 字节
+    # 由卡自己维护，魔术卡写 UID 后会重算，拿整块 16 字节比会误报没写进去。
+    def uid_part(blk):
+        if not blk:
+            return b''
+        return blk[0:10] if blk[0] == 0x88 else blk[0:4]
+    uid_src, uid_now = uid_part(data[:16]), uid_part(ver[:16])
+    uid_ok = bool(uid_now) and uid_now == uid_src
+    log('回读校验：%s' % ('一致 ✓' if same else '数据不一致（部分块没写进去，或密钥被改）'))
+    log('UID 校验：dump=%s  卡上=%s' % (
+        ' '.join('%02X' % b for b in uid_src), ' '.join('%02X' % b for b in uid_now)))
     if not uid_ok:
         log('注意：UID 没写进去——这张卡不是魔术卡（普通卡 block 0 只读）。门禁若校验 UID，这张卡刷不开门。')
     return {'verified': same, 'uid_wrote': uid_ok, 'card': card}

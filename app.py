@@ -467,8 +467,16 @@ def do_write(params):
     with open(os.path.join(TMP, 'last_write.log'), 'w') as f:
         f.write('\n'.join(lines))
     # nfc-mfclassic 逐块失败时仍可能返回 0，只看返回码会把没写成的卡当成写成功。
+    # 两处证据都要看：逐块报错行，以及结尾的 "Done, X of Y blocks written"。
     bad = [l.strip() for l in lines
            if 'Failure to write' in l or 'Failed to write' in l or 'Aborting' in l]
+    short = None
+    for l in lines:
+        m = re.search(r'Done, (\d+) of (\d+) blocks written', l)
+        if m:
+            short = (int(m.group(1)), int(m.group(2)))
+    if short and short[0] < short[1]:
+        log('卡只写进了 %d/%d 块（少 %d 块）' % (short[0], short[1], short[1] - short[0]))
     if rc != 0 or bad:
         blocks = sorted({int(b) for b in re.findall(r'block (\d+)', ' '.join(bad))})
         def sec_of(b):
@@ -526,7 +534,15 @@ def do_write(params):
             JOB['progress'] = 100
         return {'verified': None, 'uid_wrote': None, 'card': card}
 
-    same = ver == data[:size]
+    # 块 0 单独算 UID（普通卡写不进去，不该算进「数据不一致」）；
+    # 其余块逐块比，能说出到底哪些块没写进去。
+    def blk_diff(a, b):
+        return [i // 16 for i in range(16, len(a), 16) if a[i:i+16] != b[i:i+16]]
+    diffs = blk_diff(data[:size], ver)
+    same = not diffs
+    if diffs:
+        log('没写进去的块：%s' % ','.join(str(b) for b in diffs[:12])
+            + ('' if len(diffs) <= 12 else ' …共 %d 块' % len(diffs)))
     # 只比 UID 本身（4 字节；7 字节级联卡取到 BCC 前）。块 0 的 BCC 和第 5~15 字节
     # 由卡自己维护，魔术卡写 UID 后会重算，拿整块 16 字节比会误报没写进去。
     def uid_part(blk):
@@ -535,12 +551,13 @@ def do_write(params):
         return blk[0:10] if blk[0] == 0x88 else blk[0:4]
     uid_src, uid_now = uid_part(data[:16]), uid_part(ver[:16])
     uid_ok = bool(uid_now) and uid_now == uid_src
-    log('数据校验：%s' % ('一致 ✓' if same else '不一致——有块没写进去，或密钥被改'))
+    log('数据校验（不含块 0）：%s' % ('一致 ✓' if same else '不一致'))
     log('UID 对比：dump %s / 卡上 %s' % (
         ' '.join('%02X' % b for b in uid_src), ' '.join('%02X' % b for b in uid_now)))
     if not uid_ok:
         log('UID 没写进去：这张不是魔术卡（普通卡 block 0 只读），门禁若校验 UID 就刷不开')
-    return {'verified': same, 'uid_wrote': uid_ok, 'card': card}
+    return {'verified': same, 'uid_wrote': uid_ok, 'card': card,
+            'diff_blocks': diffs[:24]}
 
 
 

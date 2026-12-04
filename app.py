@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """门禁卡工具 - local backend (stdlib only)."""
-import atexit, json, os, re, shutil, signal, subprocess, sys, threading, time, traceback
+import atexit, json, math, os, re, shutil, signal, subprocess, sys, threading, time, traceback
 import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -77,6 +77,53 @@ def tool_env():
     return env
 
 
+def _stats():
+    try:
+        with open(os.path.join(TMP, 'progress_stats.json')) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _expected(key, default):
+    """上次同类操作的实测耗时，用来校准估算曲线。"""
+    v = _stats().get(key)
+    return float(v) if v else float(default)
+
+
+def _record(key, secs):
+    st = _stats()
+    old = st.get(key)
+    st[key] = round(secs if old is None else old * 0.6 + secs * 0.4, 1)
+    try:
+        with open(os.path.join(TMP, 'progress_stats.json'), 'w') as f:
+            json.dump(st, f)
+    except OSError:
+        pass
+
+
+def advance(lo, hi, expected, poll=0.4):
+    """外部命令执行期间把进度平滑推向 hi（不超过 hi-0.5）。
+
+    mfoc 只在开始和结束各报一次，中段没有任何可用的细粒度信号，所以这一段是
+    估算：按上次同类卡的实测耗时拟合一条饱和曲线，读得越久走得越慢，接近 hi 时
+    收敛，避免停在某个数字上不动。
+    """
+    t0 = time.time()
+    expected = max(3.0, float(expected))
+    hi_cap = float(hi) - 0.5
+    while JOB.get('state') == 'running':
+        frac = 1.0 - math.exp(-(time.time() - t0) / (expected / 2.5))
+        val = float(lo) + (hi_cap - float(lo)) * frac
+        # 单步最多 +2%，避免曲线前段一下跳好几个百分点（观感上比卡住更糟）
+        val = min(val, JOB['progress'] + 2.0, hi_cap)
+        if val > JOB['progress']:
+            JOB['progress'] = round(val, 1)
+        if val >= hi_cap:
+            break
+        time.sleep(poll)
+
+
 def run_tool(cmd, timeout=1800):
     log('$ ' + ' '.join(os.path.basename(c) if i == 0 else c for i, c in enumerate(cmd)))
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -132,7 +179,7 @@ def _tool(name, *cands):
     return shutil.which(name) or ''
 
 
-MFOC = _tool('mfoc', os.path.join(BIN, 'mfoc'))
+MFOC = os.environ.get('NFC_MFOC') or _tool('mfoc', os.path.join(BIN, 'mfoc'))
 MFCUK = _tool('mfcuk', os.path.join(BIN, 'mfcuk'))
 MFCLASSIC = _tool('nfc-mfclassic', os.path.join(BIN, 'nfc-mfclassic'))
 TMP = os.path.join(BASE, 'tmp')
@@ -207,10 +254,14 @@ def do_read():
             os.remove(f)
 
     with LOCK:
-        JOB['progress'] = 15
+        JOB['progress'] = 12
     log('第一步：默认密钥 + 嵌套攻击 ...')
     if not MFOC:
         raise RuntimeError('mfoc 未找到：先运行 scripts/install_deps.sh（会编译到 bin/mfoc）')
+    exp = _expected('mfoc_%d' % need, 40.0)
+    eta = threading.Thread(target=advance, args=(12, 84, exp), daemon=True)
+    t_mfoc = time.time()
+    eta.start()
     rc, lines = run_tool([MFOC, '-O', tmp, '-P', '100'], timeout=2400)
     bk = parse_block_keys(lines)
     if len(bk) < need and not any('Tag has been removed' in l for l in lines):
@@ -218,7 +269,11 @@ def do_read():
         time.sleep(2)
         rc, lines = run_tool([MFOC, '-O', tmp, '-P', '100'], timeout=2400)
         bk = parse_block_keys(lines)
-    log('已读取 %d/%d 块' % (len(bk), need))
+    if len(bk) >= need:
+        _record('mfoc_%d' % need, time.time() - t_mfoc)
+    with LOCK:
+        JOB['progress'] = max(JOB['progress'], 85)
+    log('已读取 %d/%d 块（用时 %.0f 秒）' % (len(bk), need, time.time() - t_mfoc))
     if any('Tag has been removed' in l for l in lines):
         raise RuntimeError('卡片中途离开感应区了。把卡贴紧线圈（不要悬空、不要移动），再点一次读取。')
 

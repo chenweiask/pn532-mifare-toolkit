@@ -68,7 +68,8 @@ button{font-family:inherit}
 .kv div{font-size:12px;color:var(--dim)}
 .kv b{display:block;font-family:var(--mono);font-size:14px;color:var(--text);margin-top:3px;font-weight:500}
 .bar{height:6px;border-radius:6px;background:#1b2434;overflow:hidden;margin-top:14px}
-.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2563eb,#22d3ee);transition:width .4s}
+.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2563eb,#22d3ee);transition:width .35s linear}
+.pmeta{margin-top:6px;font-size:12px;color:#7c8aa5;display:flex;justify-content:space-between;min-height:16px}
 table{width:100%;border-collapse:collapse;font-size:12.5px}
 th{text-align:left;color:#71809a;font-weight:500;font-size:11px;letter-spacing:.6px;padding:6px 8px;border-bottom:1px solid var(--line)}
 td{padding:5px 8px;border-bottom:1px solid #1a2231;font-family:var(--mono);font-size:12px}
@@ -136,6 +137,7 @@ pre.hex .off{color:#55647c}
           <div>已读扇区<b id="iSec">—</b></div>
         </div>
         <div class="bar"><i id="bar"></i></div>
+        <div class="pmeta"><span id="pmeta"></span><span id="ptime"></span></div>
       </div>
 
       <div class="card" id="keyCard" style="display:none">
@@ -166,6 +168,7 @@ function win(a){ try { window.webkit.messageHandlers.app.postMessage(a); } catch
 
 function beginUI(){
   document.getElementById('bar').style.width = '0%';
+  JOBT0 = null;
   document.getElementById('log').innerHTML = '';
   document.getElementById('stateTxt').textContent = '';
   document.getElementById('log').classList.remove('closed');
@@ -253,10 +256,24 @@ function renderHex(hex, name){
   document.getElementById('hexName').textContent = name || '';
 }
 
+let JOBT0 = null;
+
 function poll(){
   TIMER = setInterval(async ()=>{
     const j = await api('/api/job');
-    document.getElementById('bar').style.width = (j.progress||0) + '%';
+    if(j.state==='running' && !JOBT0) JOBT0 = Date.now();
+    const pct = Math.max(0, Math.min(100, j.progress||0));
+    document.getElementById('bar').style.width = pct + '%';
+    const el = JOBT0 ? Math.round((Date.now()-JOBT0)/1000) : 0;
+    if(j.state==='running'){
+      document.getElementById('pmeta').textContent = (pct<85 ? '≈ ' : '') + Math.round(pct) + '%' + (pct<85 ? ' · 估算' : '');
+      document.getElementById('ptime').textContent = '已用 ' + el + ' 秒';
+    } else if(j.state==='done'){
+      document.getElementById('pmeta').textContent = '100%';
+      document.getElementById('ptime').textContent = '用时 ' + el + ' 秒';
+    } else if(j.state==='error'){
+      document.getElementById('pmeta').textContent = ''; document.getElementById('ptime').textContent = '';
+    }
     const log = document.getElementById('log');
     if(j.log && j.log.length){
       log.innerHTML = j.log.map(l=>esc(l)).join('\n');
@@ -269,9 +286,11 @@ function poll(){
       clearInterval(TIMER); TIMER = null; setBusy(false);
       if(j.state==='done' && j.result){ applyResult(j.result); LAST=j.result; refreshDumps(); }
       if(j.state==='error'){ document.getElementById('bar').style.width='0%'; alert('失败：' + j.error); }
+      JOBT0 = null;
     }
   }, 600);
 }
+
 
 function esc(s){ return s.replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
 

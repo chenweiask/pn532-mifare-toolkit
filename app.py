@@ -458,23 +458,33 @@ def do_write(params):
 
     # UID 一律尝试写入：魔术卡（CUID/FUID）能改，普通卡 block 0 只读、写不进去，
     # 回读对比能直接看出来，所以不需要让用户在界面上做选择。
-    mode = 'W'
     stage('写卡')
-    log('正在写卡（含 UID，用%s）' % kf_label)
+    log('正在写卡（用%s）' % kf_label)
     # 末尾的 f = force：nfc-mfclassic 会拿 keys.mfd 里的 UID 和目标卡比对，
     # 密钥文件的 UID 往往和目标卡不同，不加 f 会直接 Aborting。
-    rc, lines = run_tool([MFCLASSIC, mode, 'a', 'u', tmp, kf, 'f'], timeout=900)
+    # W = 解锁写（能改 block 0 的 UID，但只对可解锁的国产克隆卡有效；
+    # 普通卡/不可解锁卡在 block 4 就报 Failure to write）。
+    # 先试 W 拿到 UID，失败就用 w 普通写把数据补完——两步覆盖「克隆卡」和「普通卡」。
+    rc, lines = run_tool([MFCLASSIC, 'W', 'a', 'u', tmp, kf, 'f'], timeout=900)
+    last = lines
+    if any('Failure to write' in l or 'Aborting' in l for l in lines):
+        log('解锁写（W）不适用这张卡，改用普通写入')
+        rc, lines2 = run_tool([MFCLASSIC, 'w', 'a', 'u', tmp, kf, 'f'], timeout=900)
+        lines = lines + lines2
+        last = lines2
     with open(os.path.join(TMP, 'last_write.log'), 'w') as f:
         f.write('\n'.join(lines))
     # nfc-mfclassic 逐块失败时仍可能返回 0，只看返回码会把没写成的卡当成写成功。
     # 两处证据都要看：逐块报错行，以及结尾的 "Done, X of Y blocks written"。
-    bad = [l.strip() for l in lines
+    bad = [l.strip() for l in last
            if 'Failure to write' in l or 'Failed to write' in l or 'Aborting' in l]
     short = None
-    for l in lines:
+    for l in last:
         m = re.search(r'Done, (\d+) of (\d+) blocks written', l)
         if m:
             short = (int(m.group(1)), int(m.group(2)))
+    if short and short[0] == short[1]:
+        short = None
     if short and short[0] < short[1]:
         log('卡只写进了 %d/%d 块（少 %d 块）' % (short[0], short[1], short[1] - short[0]))
     if rc != 0 or bad:

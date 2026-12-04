@@ -423,7 +423,12 @@ def do_write(params):
     with LOCK:
         JOB['progress'] = 70
     log('写卡完成（用时 %.0f 秒），请拿卡去门禁上试' % (time.time() - t_w))
-    # verify by reading back with default keys
+    if not params.get('verify', True):
+        log('已跳过回读校验（界面没勾「写入后校验」）')
+        with LOCK:
+            JOB['progress'] = 100
+        return {'verified': None, 'verify_skipped': True, 'uid_wrote': None, 'card': card}
+
     chk = os.path.join(DUMPS, '_verify.mfd')
     t_v = time.time()
     threading.Thread(target=advance, args=(70, 97, _expected('verify', 25.0)), daemon=True).start()

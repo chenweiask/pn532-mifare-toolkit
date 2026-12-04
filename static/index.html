@@ -51,6 +51,11 @@ body.inactive .light:hover{filter:none}
 .main{display:flex;flex:1;min-height:0}
 .side{width:272px;border-right:1px solid var(--line);padding:16px;display:flex;flex-direction:column;gap:10px;
   background:rgba(18,23,34,.55)}
+.chk{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--dim);cursor:pointer;
+  padding:2px 2px 0;user-select:none}
+.chk input{accent-color:#3b82f6;width:13px;height:13px;cursor:pointer}
+.chk.warnline{color:var(--warn)}
+.hint.warnline{color:var(--warn)}
 .side h3{margin:6px 0 2px;font-size:11px;letter-spacing:1.4px;color:var(--dim);font-weight:600;text-transform:uppercase}
 .btn{display:flex;align-items:center;gap:10px;width:100%;padding:11px 13px;border-radius:10px;
   border:1px solid var(--line);background:var(--panel2);color:var(--text);cursor:pointer;font-size:13.5px;
@@ -153,8 +158,10 @@ pre.hex .off{color:#55647c}
       <button class="btn" id="btnScan" onclick="doScan()"><span class="ico">🔍</span>只扫描卡号</button>
       <button class="btn" id="btnSaveAs" onclick="doSaveAs()" disabled><span class="ico">📁</span>另存为…</button>
       <div class="hint" id="curFile" style="padding:0 4px;word-break:break-all">当前：未读取</div>
+      <label class="chk"><input type="checkbox" id="chkVerify" checked> 写入后校验（回读比对数据与 UID）</label>
       <button class="btn danger" id="btnWrite" onclick="doWrite()" disabled><span class="ico">💾</span>写入到卡</button>
       <div class="hint" style="padding:0 4px">先读卡确认结构，再选择要写入的 dump</div>
+      <div class="hint warnline" id="needRead" hidden style="padding:0 4px">已写完一张卡。换卡后请先点「读取并破解」确认新卡，才能继续写入。</div>
       <button class="btn danger" id="btnFormat" onclick="doFormat()"><span class="ico">🧹</span>制作空白卡</button>
       <div class="hint" style="padding:0 4px">把卡上数据全清 00、密钥恢复出厂值</div>
 
@@ -343,11 +350,15 @@ function poll(){
 function esc(s){ return s.replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
 
 function applyResult(r){
-  if(r.card){
+  // 只有读卡结果才带 dump；写卡/格式化结果里也有 card，不能拿来刷新卡片信息
+  const isRead = 'dump' in r;
+  if(isRead && r.card){
     document.getElementById('iUid').textContent = r.card.uid;
     document.getElementById('iType').textContent = r.card.type;
-    document.getElementById('iAtqa').textContent = r.card.atqa + ' / ' + r.card.sak.toString(16).padStart(2,'0').toUpperCase();
+    document.getElementById('iAtqa').textContent = r.card.atqa + ' / ' +
+      (typeof r.card.sak === 'number' ? r.card.sak.toString(16).padStart(2,'0').toUpperCase() : String(r.card.sak||''));
     HAS_CARD = true;
+    document.getElementById('needRead').hidden = true;
     if(r.file) CURFILE = r.file;
     renderSectors(r.dump||'', Object.keys(r.keys||{}).length);
     setBusy(false);   // 任务结束：写卡按钮此时才该亮
@@ -360,20 +371,24 @@ function applyResult(r){
   if(r.file) { document.getElementById('curFile').textContent = '当前：' + r.file; }
   if('verified' in r){
     if(r.verified === true){
-    let msg = '写卡完成，回读校验：数据一致 ✓';
-    if(r.uid_wrote === true) msg += '\nUID 也已写入 ✓';
-    else if(r.uid_wrote === false) msg += '\n\n⚠️ 数据写进去了，但 UID 没变：这张卡 block 0 写不动（不是魔术卡），\n门禁若校验 UID 就刷不开。';
-    alert(msg);
-  } else if(r.verified === false){
-    let msg = '写卡完成，但回读和 dump 不一致 ✗\n可能部分块写入失败，或目标卡密钥已被改。';
-    if(r.uid_wrote === false) msg += '\n\n⚠️ UID 也没写进去。';
-    alert(msg);
+      let msg = '写卡完成，回读校验：数据一致 ✓';
+      if(r.uid_wrote === true) msg += '\nUID 也已写入 ✓';
+      else if(r.uid_wrote === false) msg += '\n\n⚠️ 数据写进去了，但 UID 没变：这张卡 block 0 写不动（不是魔术卡），\n门禁若校验 UID 就刷不开。';
+      alert(msg);
+    } else if(r.verified === false){
+      let msg = '写卡完成，但回读和 dump 不一致 ✗\n可能部分块写入失败，或目标卡密钥已被改。';
+      if(r.uid_wrote === false) msg += '\n\n⚠️ UID 也没写进去。';
+      alert(msg);
     } else {
       alert('写卡命令已跑完，但回读校验没读到卡（卡可能被挪走了）。\n请自己再读一次确认。');
     }
   }
-  if(r.dirty !== undefined) alert(r.ok ? '制作空白卡完成：数据全为 00、密钥已恢复出厂值 ✓'
-                                       : '格式化不完整，仍有 ' + r.dirty.length + ' 个块没清掉');
+  if(r.verify_skipped) alert('写卡成功 ✓\n（本次没勾「写入后校验」，没有回读核对）');
+  if('verified' in r || r.verify_skipped || r.dirty !== undefined) invalidateCard();
+  if(r.dirty !== undefined){
+    alert(r.ok ? '制作空白卡完成：数据全为 00、密钥已恢复出厂值 ✓'
+               : '格式化不完整，仍有 ' + r.dirty.length + ' 个块没清掉');
+  }
 }
 
 async function doRead(){
@@ -407,6 +422,13 @@ async function doFormat(){
   poll();
 }
 
+function invalidateCard(){
+  // 写完一张卡，当前卡结构就不再代表线圈上的卡了：换卡必须先读一次再写
+  HAS_CARD = false;
+  document.getElementById('btnWrite').disabled = true;
+  document.getElementById('needRead').hidden = false;
+}
+
 async function doWrite(){
   if(!HAS_CARD){ alert('先点「读取并破解」，确认卡片结构之后再写入'); return; }
   const p = await api('/api/pickdump', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
@@ -416,7 +438,7 @@ async function doWrite(){
   if(!confirm(`即将把\n${p.path}\n\n写入当前卡（UID: ${target}）\n同时会尝试写入 UID——只有魔术卡（CUID/FUID）能改，普通卡会被拒绝。\n\n确认继续？`)) return;
   setBusy(true);
   beginUI();
-  const body = JSON.stringify({file: p.path, write_uid: true});
+  const body = JSON.stringify({file: p.path, write_uid: true, verify: document.getElementById('chkVerify').checked});
   const r = await api('/api/write', {method:'POST', headers:{'Content-Type':'application/json'}, body});
   if(!r.started){ setBusy(false); alert('已有任务在运行'); return; }
   poll();

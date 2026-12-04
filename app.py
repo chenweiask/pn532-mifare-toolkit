@@ -430,9 +430,16 @@ def do_write(params):
     # 回读优先用刚认证成功的那套密钥直接读（快、确定），不行再退回 mfoc。
     # 之前只看 mfoc 有没有生成文件，它中途失败时留下 0 字节文件，
     # 于是每次都被判成「数据不一致 / UID 没写进去」——实际卡是写成功的。
-    rc_v, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', chk, kf, 'f'], timeout=300)
-    if rc_v != 0 or not os.path.exists(chk) or os.path.getsize(chk) < size:
-        run_tool([MFOC, '-O', chk, '-P', '30'], timeout=600)
+    # 注意：'f'（force）只对写模式有效，读模式多给一个 f 会被当成密钥文件名，
+    # 直接报 "Could not open keys file: f"，于是永远读不回来。
+    rc_v = 1
+    for attempt in (1, 2):
+        rc_v, _ = run_tool([MFCLASSIC, 'r', 'a', 'u', chk, kf], timeout=300)
+        if rc_v == 0 and os.path.exists(chk) and os.path.getsize(chk) >= size:
+            break
+        if attempt == 1:
+            log('回读没成功，2 秒后重试一次 ...')
+            time.sleep(2)
     ver = None
     if os.path.exists(chk) and os.path.getsize(chk) >= size:
         ver = open(chk, 'rb').read()[:size]

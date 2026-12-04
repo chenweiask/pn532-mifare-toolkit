@@ -340,7 +340,8 @@ function applyResult(r){
     }
   }
   if(r.file) { document.getElementById('curFile').textContent = '当前：' + r.file; }
-  if(r.verified === true){
+  if('verified' in r){
+    if(r.verified === true){
     let msg = '写卡完成，回读校验：数据一致 ✓';
     if(r.uid_wrote === true) msg += '\nUID 也已写入 ✓';
     else if(r.uid_wrote === false) msg += '\n\n⚠️ 数据写进去了，但 UID 没变：这张卡 block 0 写不动（不是魔术卡），\n门禁若校验 UID 就刷不开。';
@@ -349,8 +350,9 @@ function applyResult(r){
     let msg = '写卡完成，但回读和 dump 不一致 ✗\n可能部分块写入失败，或目标卡密钥已被改。';
     if(r.uid_wrote === false) msg += '\n\n⚠️ UID 也没写进去。';
     alert(msg);
-  } else {
-    alert('写卡命令已跑完，但回读校验没读到卡（卡可能被挪走了）。\n请自己再读一次确认。');
+    } else {
+      alert('写卡命令已跑完，但回读校验没读到卡（卡可能被挪走了）。\n请自己再读一次确认。');
+    }
   }
   if(r.dirty !== undefined) alert(r.ok ? '制作空白卡完成：数据全为 00、密钥已恢复出厂值 ✓'
                                        : '格式化不完整，仍有 ' + r.dirty.length + ' 个块没清掉');

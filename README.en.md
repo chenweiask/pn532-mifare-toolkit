@@ -71,22 +71,19 @@ the only host requirement is the system Python 3 plus Xcode Command Line Tools.
 ## Tested configuration and compatibility
 
 **Only one combination has been tested on real hardware**: PN532 V3 red board + a clone
-PL2303 USB-TTL adapter + an Apple Silicon Mac. Everything else below is "should work"
-inferred from the protocol and device naming — not verified.
+PL2303 USB-TTL adapter. Everything else below is "should work" inferred from the protocol
+and device naming — not verified.
 
 | Case | Status |
 |---|---|
-| Different USB port, node renamed after replug, through a hub | ✅ tested |
-| Another PN532 + PL2303 of the same type, same Mac | ⚠️ untested, expected to work |
-| Another Mac (Apple Silicon or Intel) | ⚠️ untested (rerun `install_deps.sh` and `build_app.sh`) |
 | CH340 / CP2102 / FTDI adapter | ⚠️ untested (node patterns are already covered) |
 | PN532 v1.5 or clone firmware | ⚠️ untested (no firmware version check) |
 | DIP switches not in HSU, or board preset to I2C / 9600 | ❌ will not work |
 
 The device node is re-discovered by globbing `/dev/cu.*` before every operation, and child
 processes (mfoc / mfcuk / nfc-list) inherit the current node via `LIBNFC_DEFAULT_DEVICE`,
-so a new port or a new machine does not break the tool. Set `NFC_DEVICE` when more than one
-adapter is plugged in.
+so replugging or swapping boards needs no reconfiguration. Set `NFC_DEVICE` when more than
+one adapter is plugged in.
 
 ## Driver: nothing to install
 

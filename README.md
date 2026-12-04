@@ -69,20 +69,17 @@ macOS 14 及以上（Apple Silicon / Intel 都行）。原生 `.app` 外壳用 W
 
 ## 兼容性与验证边界
 
-**只有一种组合是实机验证过的**：PN532 V3 红板 + 山寨 PL2303 USB-TTL + Apple Silicon Mac。
-下表其余组合是按协议和节点名推断的「理论可用」，没有上手试过。
+**只有一种组合是实机验证过的**：PN532 V3 红板 + 山寨 PL2303 USB-TTL。
+下表其余硬件是按协议和节点名推断的「理论可用」，没有上手试过。
 
 | 场景 | 状态 |
 |---|---|
-| 换 USB 口、拔插后节点改名（`usbserial-10` → `usbserial-110`）、过 USB hub | ✅ 实测可用 |
-| 同一台 Mac 换一套同型 PN532 + PL2303 | ⚠️ 理论可用 |
-| 换另一台 Mac（Apple Silicon 或 Intel） | ⚠️ 理论可用（重跑 `install_deps.sh` 和 `build_app.sh`） |
 | 换 CH340 / CP2102 / FTDI 转接板 | ⚠️ 理论可用（节点在探测列表内） |
 | PN532 v1.5 或克隆固件 | ⚠️ 理论可用（不校验固件版本） |
 | 模块 DIP 不在 HSU，或出厂预置成 I2C / 9600 | ❌ 不可用 |
 
-为什么不写死：串口节点每次操作重新 glob `/dev/cu.*`，子进程（mfoc / mfcuk / nfc-list）
-通过 `LIBNFC_DEFAULT_DEVICE` 跟着当前节点走，所以换口、换机不会因为路径变了而失联。
+为什么不写死设备名：串口节点每次操作重新 glob `/dev/cu.*`，子进程（mfoc / mfcuk /
+nfc-list）通过 `LIBNFC_DEFAULT_DEVICE` 跟着当前节点走，插拔、换板子都不用改配置。
 
 已知会出问题的地方：
 

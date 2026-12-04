@@ -51,6 +51,9 @@ body.inactive .light:hover{filter:none}
 .main{display:flex;flex:1;min-height:0}
 .side{width:272px;border-right:1px solid var(--line);padding:16px;display:flex;flex-direction:column;gap:10px;
   background:rgba(18,23,34,.55)}
+.wrow{display:flex;align-items:center;gap:8px}
+.wrow .btn{flex:0 0 50%;margin:0}
+.wrow .chk{padding:0;white-space:nowrap;font-size:11.5px}
 .chk{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--dim);cursor:pointer;
   padding:2px 2px 0;user-select:none}
 .chk input{accent-color:#3b82f6;width:13px;height:13px;cursor:pointer}
@@ -157,12 +160,12 @@ pre.hex .off{color:#55647c}
       <h3>操作</h3>
       <button class="btn primary" id="btnRead" onclick="doRead()"><span class="ico">⛏</span>读取并破解</button>
       <button class="btn" id="btnScan" onclick="doScan()"><span class="ico">🔍</span>只扫描卡号</button>
-      <button class="btn" id="btnSaveAs" onclick="doSaveAs()" disabled><span class="ico">📁</span>另存为…</button>
-      <div class="hint" id="curFile" style="padding:0 4px;word-break:break-all">当前：未读取</div>
-      <label class="chk"><input type="checkbox" id="chkVerify" checked> 写入后校验（回读比对数据与 UID）</label>
-      <button class="btn danger" id="btnWrite" onclick="doWrite()" disabled><span class="ico">💾</span>写入到卡</button>
-      <div class="hint" style="padding:0 4px">先读卡确认结构，再选择要写入的 dump</div>
-      <div class="hint warnline" id="needRead" hidden style="padding:0 4px">已写完一张卡。换卡后请先点「读取并破解」确认新卡，才能继续写入。</div>
+      <div class="wrow">
+        <button class="btn danger" id="btnWrite" onclick="doWrite()" disabled><span class="ico">💾</span>写入到卡</button>
+        <label class="chk" title="勾选：写完回读，比对数据和 UID；不勾：写完直接结束"><input type="checkbox" id="chkVerify" checked> 写入后校验</label>
+      </div>
+      <div class="hint" id="writeHint" style="padding:0 4px">先读卡确认结构，再选择dump文件写卡</div>
+      <div class="hint warnline" id="needRead" hidden style="padding:0 4px">已写完一张卡，换卡后请先读取新卡，再写入</div>
       <button class="btn danger" id="btnFormat" onclick="doFormat()"><span class="ico">🧹</span>制作空白卡</button>
       <div class="hint" style="padding:0 4px">把卡上数据全清 00、密钥恢复出厂值</div>
 
@@ -219,7 +222,6 @@ function setBusy(b){
   ['btnRead','btnScan','btnFormat'].forEach(id=>document.getElementById(id).disabled=b);
   // 没读过卡就不让写：不知道卡的结构就写卡等于盲写
   document.getElementById('btnWrite').disabled = b || !HAS_CARD;
-  document.getElementById('btnSaveAs').disabled = b || !LAST;
 }
 
 async function refreshStatus(){
@@ -240,15 +242,6 @@ async function doSaveData(){
   } else {
     alert(r.error || '保存失败');
   }
-}
-
-async function doSaveAs(){
-  const file = CURFILE || (LAST && (LAST.file || LAST.name)) || null;
-  if(!file){ alert('还没有读到数据'); return; }
-  const r = await api('/api/saveas', {method:'POST', headers:{'Content-Type':'application/json'},
-                                      body: JSON.stringify({file: file})});
-  if(r.ok){ alert('已保存到\n' + r.path); document.getElementById('curFile').textContent = '当前：' + r.path.split('/').pop(); }
-  else if(r.error){ alert(r.error); }
 }
 
 async function showDump(name){
@@ -326,7 +319,7 @@ function poll(){
       document.getElementById('pmeta').textContent = CURPHASE ? ('正在' + CURPHASE) : '准备中…';
       document.getElementById('ptime').textContent = '已用 ' + el + ' 秒';
     } else if(j.state==='done'){
-      document.getElementById('pmeta').textContent = CURPHASE ? ('已完成：' + CURPHASE) : '完成';
+      document.getElementById('pmeta').textContent = '已完成';
       document.getElementById('ptime').textContent = '用时 ' + el + ' 秒';
     } else if(j.state==='error'){
       document.getElementById('pmeta').textContent = ''; document.getElementById('ptime').textContent = '';
@@ -364,6 +357,7 @@ function applyResult(r){
       (typeof r.card.sak === 'number' ? r.card.sak.toString(16).padStart(2,'0').toUpperCase() : String(r.card.sak||''));
     HAS_CARD = true;
     document.getElementById('needRead').hidden = true;
+    document.getElementById('writeHint').hidden = false;
     if(r.file) CURFILE = r.file;
     renderSectors(r.dump||'', Object.keys(r.keys||{}).length);
     setBusy(false);   // 任务结束：写卡按钮此时才该亮
@@ -374,23 +368,23 @@ function applyResult(r){
       el.style.color = r.complete ? 'var(--ok)' : 'var(--warn)';
     }
   }
-  if(r.file) { document.getElementById('curFile').textContent = '当前：' + r.file; }
-  if('verified' in r){
+  if(r.verify_skipped){
+    alert('写卡成功，未校验。');
+  } else if('verified' in r){
     if(r.verified === true){
-      let msg = '写卡完成，回读校验：数据一致 ✓';
-      if(r.uid_wrote === true) msg += '\nUID 也已写入 ✓';
-      else if(r.uid_wrote === false) msg += '\n\n⚠️ 数据写进去了，但 UID 没变：这张卡 block 0 写不动（不是魔术卡），\n门禁若校验 UID 就刷不开。';
+      let msg = '写卡成功。\n数据一致 ✓';
+      if(r.uid_wrote === true) msg += '\nUID 已写入 ✓';
+      else if(r.uid_wrote === false) msg += '\nUID 未写入 ✗（这张不是魔术卡，门禁若校验 UID 就刷不开）';
       alert(msg);
     } else if(r.verified === false){
-      let msg = '写卡完成，但回读和 dump 不一致 ✗\n可能部分块写入失败，或目标卡密钥已被改。';
-      if(r.uid_wrote === false) msg += '\n\n⚠️ UID 也没写进去。';
+      let msg = '写卡成功。\n数据不一致 ✗（有块没写进去，或目标卡密钥被改过）';
+      if(r.uid_wrote === false) msg += '\nUID 未写入 ✗';
       alert(msg);
     } else {
-      alert('写卡命令已跑完，但回读校验没读到卡（卡可能被挪走了）。\n请自己再读一次确认。');
+      alert('写卡成功。\n回读没读到卡，无法确认数据是否一致（请自己再读一次核对）。');
     }
   }
-  if(r.verify_skipped) alert('写卡成功 ✓\n（本次没勾「写入后校验」，没有回读核对）');
-  if('verified' in r || r.verify_skipped || r.dirty !== undefined) invalidateCard();
+  if(r.verify_skipped || 'verified' in r || r.dirty !== undefined) invalidateCard();
   if(r.dirty !== undefined){
     alert(r.ok ? '制作空白卡完成：数据全为 00、密钥已恢复出厂值 ✓'
                : '格式化不完整，仍有 ' + r.dirty.length + ' 个块没清掉');
@@ -433,6 +427,7 @@ function invalidateCard(){
   HAS_CARD = false;
   document.getElementById('btnWrite').disabled = true;
   document.getElementById('needRead').hidden = false;
+  document.getElementById('writeHint').hidden = true;
 }
 
 async function doWrite(){
@@ -461,7 +456,7 @@ async function quit(){
   if(confirm('退出门禁卡工具？')){ await api('/api/quit',{method:'POST'}); window.close(); }
 }
 
-refreshStatus(); renderSectors('', 0); document.getElementById('curFile').textContent = '当前：未读取';
+refreshStatus(); renderSectors('', 0);
 setInterval(refreshStatus, 5000);
 </script>
 </body>

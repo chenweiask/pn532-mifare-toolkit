@@ -69,7 +69,9 @@ button{font-family:inherit}
 .kv b{display:block;font-family:var(--mono);font-size:14px;color:var(--text);margin-top:3px;font-weight:500}
 .bar{height:6px;border-radius:6px;background:#1b2434;overflow:hidden;margin-top:14px}
 .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2563eb,#22d3ee);transition:width .35s linear}
-.pmeta{margin-top:6px;font-size:12px;color:#7c8aa5;display:flex;justify-content:space-between;min-height:16px}
+.pmeta{margin-top:6px;font-size:12px;color:#7c8aa5;display:flex;justify-content:space-between;gap:12px;min-height:16px}
+.pmeta #pmeta{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#93a3bd}
+.pmeta #ptime{flex:none;font-variant-numeric:tabular-nums}
 table{width:100%;border-collapse:collapse;font-size:12.5px}
 th{text-align:left;color:#71809a;font-weight:500;font-size:11px;letter-spacing:.6px;padding:6px 8px;border-bottom:1px solid var(--line)}
 td{padding:5px 8px;border-bottom:1px solid #1a2231;font-family:var(--mono);font-size:12px}
@@ -266,10 +268,11 @@ function poll(){
     document.getElementById('bar').style.width = pct + '%';
     const el = JOBT0 ? Math.round((Date.now()-JOBT0)/1000) : 0;
     if(j.state==='running'){
-      document.getElementById('pmeta').textContent = (pct<85 ? '≈ ' : '') + Math.round(pct) + '%' + (pct<85 ? ' · 估算' : '');
+      // 当前动作直接取日志最后一条，比一个干巴巴的百分比有用
+      document.getElementById('pmeta').textContent = (j.log && j.log.length) ? j.log[j.log.length-1] : '准备中…';
       document.getElementById('ptime').textContent = '已用 ' + el + ' 秒';
     } else if(j.state==='done'){
-      document.getElementById('pmeta').textContent = '100%';
+      document.getElementById('pmeta').textContent = (j.log && j.log.length) ? j.log[j.log.length-1] : '完成';
       document.getElementById('ptime').textContent = '用时 ' + el + ' 秒';
     } else if(j.state==='error'){
       document.getElementById('pmeta').textContent = ''; document.getElementById('ptime').textContent = '';

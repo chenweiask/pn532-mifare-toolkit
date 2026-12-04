@@ -407,8 +407,10 @@ def do_write(params):
         raise RuntimeError('目标卡两套密钥都认证不上：它不是 MIFARE Classic 1K，'
                            '或者密钥被改成了别的值（这种卡无法直接重写）')
 
-    mode = 'W' if params.get('write_uid') else 'w'
-    log('开始写卡（%s 模式，使用%s）...' % ('含 UID' if mode == 'W' else '不写 UID', kf_label))
+    # UID 一律尝试写入：魔术卡（CUID/FUID）能改，普通卡 block 0 只读、写不进去，
+    # 回读对比能直接看出来，所以不需要让用户在界面上做选择。
+    mode = 'W'
+    log('开始写卡（含 UID，使用%s）...' % kf_label)
     # 末尾的 f = force：nfc-mfclassic 会拿 keys.mfd 里的 UID 和目标卡比对，
     # 密钥文件的 UID 往往和目标卡不同，不加 f 会直接 Aborting。
     rc, lines = run_tool([MFCLASSIC, mode, 'a', 'u', tmp, kf, 'f'], timeout=900)
@@ -431,8 +433,11 @@ def do_write(params):
     if os.path.exists(chk):
         ver = open(chk, 'rb').read()[:size]
     same = ver == data[:size] if ver else False
+    uid_ok = bool(ver) and ver[:16] == data[:16]
     log('回读校验：%s' % ('一致 ✓' if same else '不一致（可能密钥已改，或有块写入失败）'))
-    return {'verified': same, 'card': card}
+    if not uid_ok:
+        log('注意：UID 没写进去——这张卡不是魔术卡（普通卡 block 0 只读）。门禁若校验 UID，这张卡刷不开门。')
+    return {'verified': same, 'uid_wrote': uid_ok, 'card': card}
 
 
 
@@ -595,7 +600,7 @@ class Handler(BaseHTTPRequestHandler):
         p = urlparse(self.path).path
         try:
             b = self._body()
-            if p in ('/api/saveas', '/api/import') and not HAS_OSASCRIPT:
+            if p in ('/api/saveas', '/api/import', '/api/pickdump') and not HAS_OSASCRIPT:
                 return self._send(200, {'ok': False, 'error':
                     '文件对话框不可用（本工具只支持 macOS）'})
             if p == '/api/ping':
@@ -640,6 +645,21 @@ class Handler(BaseHTTPRequestHandler):
             if p == '/api/cancel':
                 JOB['cancel'] = True
                 return self._send(200, {'ok': True})
+            if p == '/api/pickdump':
+                r = subprocess.run(['osascript', '-e',
+                                    'POSIX path of (choose file with prompt "选择要写入的 dump 文件" '
+                                    'of type {"mfd", "bin", "dat"} default location POSIX file "%s")'
+                                    % DUMPS.replace('"', '\\"')],
+                                   capture_output=True, text=True)
+                if r.returncode != 0:
+                    return self._send(200, {'cancelled': True})
+                path = r.stdout.strip()
+                if not os.path.exists(path):
+                    return self._send(200, {'error': '文件不存在：' + path})
+                sz = os.path.getsize(path)
+                if sz not in (1024, 4096):
+                    return self._send(200, {'error': 'dump 大小 %d 字节，不是 1024/4096 的 M1 镜像' % sz})
+                return self._send(200, {'path': path, 'size': sz})
             if p == '/api/import':
                 r = subprocess.run(['osascript', '-e',
                                     'POSIX path of (choose file with prompt "选择 dump 文件")'],

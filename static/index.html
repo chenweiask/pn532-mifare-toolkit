@@ -84,7 +84,21 @@ pre.hex{margin:0;font-family:var(--mono);font-size:12px;line-height:1.65;color:#
   max-height:330px;overflow:auto;background:#0a0e16;border:1px solid var(--line);border-radius:10px;padding:12px 14px}
 pre.hex .tr{color:#7ee0b8}
 pre.hex .off{color:#55647c}
-.logwrap{border-top:1px solid var(--line);background:#080b11}
+.logbox{flex:1;min-height:110px;border:1px solid var(--line);border-radius:8px;background:#080b11;display:flex;overflow:hidden}
+.side .log{height:auto;flex:1;border:0;border-radius:0}
+.sec{border-bottom:1px solid var(--line)}
+.sec:last-child{border-bottom:0}
+.sech{display:flex;align-items:center;gap:10px;padding:7px 4px;cursor:pointer;font-size:13px}
+.sech:hover{background:#0e1420}
+.sech .snum{width:74px;color:var(--dim)}
+.sech .skind{flex:1;color:#93a3bd}
+.sech .sarrow{color:var(--dim);font-size:11px;transition:transform .15s}
+.sec.open .sarrow{transform:rotate(90deg)}
+.secb{padding:2px 4px 10px 84px}
+.blk{display:flex;gap:10px;font-family:var(--mono);font-size:11.5px;line-height:1.7;white-space:pre;color:#8fa1b8}
+.blk .bno{color:#5b6b85;flex:none;width:64px}
+.blk code{color:#c9d6e8}
+.blk .asc{color:#5b6b85}
 .loghead{display:flex;align-items:center;gap:10px;padding:7px 18px;color:#66748a;font-size:11.5px;cursor:pointer}
 .log{font-family:var(--mono);font-size:11.5px;line-height:1.55;color:#8fa1b8;height:150px;overflow:auto;
   padding:0 18px 12px;white-space:pre-wrap;word-break:break-all}
@@ -115,18 +129,15 @@ pre.hex .off{color:#55647c}
       <h3>操作</h3>
       <button class="btn primary" id="btnRead" onclick="doRead()"><span class="ico">⛏</span>读取并破解</button>
       <button class="btn" id="btnScan" onclick="doScan()"><span class="ico">🔍</span>只扫描卡号</button>
-      <button class="btn" onclick="doImport()"><span class="ico">📂</span>导入 dump</button>
       <button class="btn" id="btnSaveAs" onclick="doSaveAs()" disabled><span class="ico">📁</span>另存为…</button>
-      <div class="hint" id="curFile" style="padding:0 4px;word-break:break-all">当前：未加载文件</div>
-      <button class="btn danger" id="btnWrite" onclick="doWrite()"><span class="ico">💾</span>写入到卡</button>
-      <label class="hint" style="display:flex;gap:7px;align-items:center;padding-left:4px">
-        <input type="checkbox" id="uidChk"> 同时写 UID（魔术卡）
-      </label>
+      <div class="hint" id="curFile" style="padding:0 4px;word-break:break-all">当前：未读取</div>
+      <button class="btn danger" id="btnWrite" onclick="doWrite()" disabled><span class="ico">💾</span>写入到卡</button>
+      <div class="hint" style="padding:0 4px">先读卡确认结构，再选择要写入的 dump</div>
       <button class="btn danger" id="btnFormat" onclick="doFormat()"><span class="ico">🧹</span>制作空白卡</button>
       <div class="hint" style="padding:0 4px">把卡上数据全清 00、密钥恢复出厂值</div>
 
-      <h3 style="margin-top:8px">Dump 文件</h3>
-      <div class="list" id="dumps"><div class="empty">还没有 dump</div></div>
+      <h3 style="margin-top:10px;display:flex;justify-content:space-between;align-items:center">运行日志<span id="stateTxt" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h3>
+      <div class="logbox"><div class="log" id="log"></div></div>
     </div>
 
     <div class="content">
@@ -142,10 +153,9 @@ pre.hex .off{color:#55647c}
         <div class="pmeta"><span id="pmeta"></span><span id="ptime"></span></div>
       </div>
 
-      <div class="card" id="keyCard" style="display:none">
-        <h2>扇区密钥</h2>
-        <table><thead><tr><th style="width:70px">扇区</th><th>Key A</th><th>Key B</th><th style="width:80px">状态</th></tr></thead>
-        <tbody id="keyBody"></tbody></table>
+      <div class="card" id="dataCard">
+        <h2>卡数据 <span class="hint" id="dataHint">未读取</span></h2>
+        <div id="sectors"></div>
       </div>
 
       <div class="card" id="hexCard" style="display:none">
@@ -155,16 +165,8 @@ pre.hex .off{color:#55647c}
     </div>
   </div>
 
-  <div class="logwrap">
-    <div class="loghead" onclick="document.getElementById('log').classList.toggle('closed')">
-      <span>▾ 运行日志</span><span id="stateTxt"></span>
-    </div>
-    <div class="log closed" id="log"></div>
-  </div>
-</div>
-
 <script>
-let JOBID = 0, TIMER = null, SELECTED = null, LAST = null;
+let JOBID = 0, TIMER = null, LAST = null;
 
 function win(a){ try { window.webkit.messageHandlers.app.postMessage(a); } catch(e) {} }
 
@@ -182,9 +184,13 @@ async function api(path, opt){
   try { return JSON.parse(t); } catch(e){ return {error:t}; }
 }
 
+let HAS_CARD = false;
+
 function setBusy(b){
   ['btnRead','btnScan','btnFormat'].forEach(id=>document.getElementById(id).disabled=b);
-  document.getElementById('btnWrite').disabled = b || !SELECTED;
+  // 没读过卡就不让写：不知道卡的结构就写卡等于盲写
+  document.getElementById('btnWrite').disabled = b || !HAS_CARD;
+  document.getElementById('btnSaveAs').disabled = b || !LAST;
 }
 
 async function refreshStatus(){
@@ -194,54 +200,78 @@ async function refreshStatus(){
   else { dot.classList.remove('on'); document.getElementById('devtxt').textContent='设备未连接'; }
 }
 
-async function refreshDumps(){
-  const d = await api('/api/dumps');
-  const box = document.getElementById('dumps');
-  if(!d.items || !d.items.length){ box.innerHTML='<div class="empty">还没有 dump</div>'; return; }
-  box.innerHTML = d.items.map(it=>`<div class="item ${it.name===SELECTED?'sel':''}" data-n="${it.name}" onclick="pick('${it.name}')">
-      <div class="n">${it.name}</div><div class="m">${it.size} B · ${it.mtime}</div></div>`).join('');
-  // 没有选中项时自动选中最新的一份，避免写卡按钮一直是灰的
-  if(!SELECTED) pick(d.items[0].name);
-}
-
-function pick(name){ SELECTED = name; refreshDumps(); showDump(name); }
-
-function setFile(name){
-  SELECTED = name || null;
-  document.getElementById('curFile').textContent = name ? ('当前：' + name) : '当前：未加载文件';
-  document.getElementById('btnSaveAs').disabled = !name;
-  document.getElementById('btnWrite').disabled = !name;
-}
 
 async function doSaveAs(){
-  if(!SELECTED){ alert('还没有可保存的数据'); return; }
+  const file = (LAST && (LAST.file || LAST.name)) || null;
+  if(!file){ alert('还没有读到数据'); return; }
   const r = await api('/api/saveas', {method:'POST', headers:{'Content-Type':'application/json'},
-                                      body: JSON.stringify({file: SELECTED})});
-  if(r.ok){ alert('已保存到\n' + r.path); refreshDumps(); }
+                                      body: JSON.stringify({file: file})});
+  if(r.ok){ alert('已保存到\n' + r.path); document.getElementById('curFile').textContent = '当前：' + r.path.split('/').pop(); }
   else if(r.error){ alert(r.error); }
 }
 
 async function showDump(name){
   const d = await api('/api/dump?f=' + encodeURIComponent(name));
   if(d.error) return;
-  LAST = d; setFile(name);
-  renderKeys(d.keys, Object.keys(d.keys).length, 16);
+  LAST = d;
+  const n = (d.hex||'').length/2;
+  renderSectors(d.hex||'', Object.keys(d.keys||{}).length);
   renderHex(d.hex, name);
   document.getElementById('hexName').textContent = name;
 }
 
-function renderKeys(keys, have, total){
-  const kb = document.getElementById('keyBody');
-  let rows = '';
-  for(let s=0;s<total;s++){
-    const k = keys[String(s)];
-    const ka = k ? k[0] : '—', kbv = k ? (k[1]==='A'?'(同 A)':'—') : '—';
-    rows += `<tr><td>${s}</td><td class="k">${ka}</td><td class="k">${kbv}</td>
-      <td><span class="badge ${k?'ok':'no'}">${k?'已破解':'未知'}</span></td></tr>`;
-  }
-  kb.innerHTML = rows;
-  document.getElementById('keyCard').style.display='block';
-  document.getElementById('iSec').textContent = have + ' / ' + total;
+// 1K：16 扇区 × 4 块；4K：前 32 扇区 × 4 块 + 8 扇区 × 16 块
+function sectorLayout(total){
+  const out = [];
+  if(total > 1024){ for(let i=0;i<32;i++) out.push({start:i*4,count:4}); for(let i=0;i<8;i++) out.push({start:128+i*16,count:16}); }
+  else { for(let i=0;i<16;i++) out.push({start:i*4,count:4}); }
+  return out;
+}
+
+function bytes(hex){
+  const b = [];
+  for(let i=0;i<hex.length;i+=2) b.push(hex.slice(i,i+2).toUpperCase());
+  return b;
+}
+
+function renderSectors(hex, have){
+  const box = document.getElementById('sectors');
+  const layout = sectorLayout(hex.length/2);
+  const b = bytes(hex||'');
+  let out = '';
+  layout.forEach((sec, idx)=>{
+    const trailer = b.slice((sec.start+sec.count-1)*16, (sec.start+sec.count)*16);
+    const readable = trailer.length === 16;
+    // 扇区尾块的 Key A（前 6 字节）全 FF 就是出厂未加密
+    const keyA = trailer.slice(0, 6).join('');
+    const enc = readable ? (keyA !== 'FFFFFFFFFFFF') : null;
+    let body = '';
+    if(readable){
+      for(let k=0;k<sec.count;k++){
+        const row = b.slice((sec.start+k)*16, (sec.start+k+1)*16);
+        if(!row.length) continue;
+        const ascii = row.map(x=>{const c=parseInt(x,16);return (c>=32&&c<127)?String.fromCharCode(c):'.';}).join('');
+        const tag = (idx===0 && k===0) ? '（UID/厂商块，只读）' : ((k===sec.count-1) ? '（密钥+控制位）' : '');
+        body += `<div class="blk"><span class="bno">块 ${sec.start+k}${tag?' '+tag:''}</span><code>${row.join(' ')}</code><span class="asc">${ascii}</span></div>`;
+      }
+    }
+    const stat = readable
+      ? `<span class="badge ok">已读取</span>`
+      : `<span class="badge no">未读取</span>`;
+    const encTxt = enc === null ? '—' : (enc ? '<span style="color:var(--warn)">自定义密钥</span>' : '出厂密钥');
+    out += `<div class="sec" data-s="${idx}">
+      <div class="sech" onclick="this.parentNode.classList.toggle('open');this.nextElementSibling.hidden=!this.parentNode.classList.contains('open')">
+        <span class="snum">扇区 ${idx}</span>
+        <span class="skind">${encTxt}</span>
+        ${stat}
+        <span class="sarrow">▸</span>
+      </div>
+      <div class="secb" hidden>${body || '<div class="blk"><span class="bno">—</span><code>未读取</code></div>'}</div>
+    </div>`;
+  });
+  box.innerHTML = out;
+  document.getElementById('dataHint').textContent = hex ? (Math.round(hex.length/2) + ' 字节') : '未读取';
+  if(hex) document.getElementById('iSec').textContent = (have||0) + ' / ' + layout.length;
 }
 
 function renderHex(hex, name){
@@ -287,7 +317,7 @@ function poll(){
       j.state==='running' ? '运行中…' : (j.state==='error' ? '出错' : (j.state==='done'?'完成':''));
     if(j.state !== 'running'){
       clearInterval(TIMER); TIMER = null; setBusy(false);
-      if(j.state==='done' && j.result){ applyResult(j.result); LAST=j.result; refreshDumps(); }
+      if(j.state==='done' && j.result){ applyResult(j.result); LAST=j.result; }
       if(j.state==='error'){ document.getElementById('bar').style.width='0%'; alert('失败：' + j.error); }
       JOBT0 = null;
     }
@@ -302,8 +332,9 @@ function applyResult(r){
     document.getElementById('iUid').textContent = r.card.uid;
     document.getElementById('iType').textContent = r.card.type;
     document.getElementById('iAtqa').textContent = r.card.atqa + ' / ' + r.card.sak.toString(16).padStart(2,'0').toUpperCase();
-    const total = 16;
-    renderKeys(r.keys||{}, Object.keys(r.keys||{}).length, total);
+    HAS_CARD = true;
+    renderSectors(r.dump||'', Object.keys(r.keys||{}).length);
+    setBusy(false);   // 任务结束：写卡按钮此时才该亮
     if(r.blocks !== undefined){
       const el = document.getElementById('iSec');
       el.textContent = r.blocks + '/' + r.need + ' 块';
@@ -311,8 +342,12 @@ function applyResult(r){
     }
   }
   if(r.dump) renderHex(r.dump, r.file||'');
-  if(r.file) { setFile(r.file); document.getElementById('hexName').textContent = r.file + '（临时）'; }
-  if(r.verified !== undefined) alert('写卡完成，回读校验：' + (r.verified ? '一致 ✓' : '不一致 ✗'));
+  if(r.file) { document.getElementById('curFile').textContent = '当前：' + r.file; }
+  if(r.verified !== undefined){
+    let msg = '写卡完成，回读校验：' + (r.verified ? '一致 ✓' : '不一致 ✗');
+    if(r.uid_wrote === false) msg += '\n\n⚠️ UID 没有写进去：这张卡不是魔术卡（普通卡 block 0 只读）。\n如果门禁校验 UID，这张卡刷不开门。';
+    alert(msg);
+  }
   if(r.dirty !== undefined) alert(r.ok ? '制作空白卡完成：数据全为 00、密钥已恢复出厂值 ✓'
                                        : '格式化不完整，仍有 ' + r.dirty.length + ' 个块没清掉');
 }
@@ -334,11 +369,8 @@ async function doScan(){
   document.getElementById('iUid').textContent = r.card.uid;
   document.getElementById('iType').textContent = r.card.type;
   document.getElementById('iAtqa').textContent = r.card.atqa + ' / ' + r.card.sak.toString(16).padStart(2,'0').toUpperCase();
-}
-
-async function doImport(){
-  const r = await api('/api/import', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
-  if(r.ok){ SELECTED=r.name; refreshDumps(); showDump(r.name); }
+  HAS_CARD = true;
+  setBusy(false);
 }
 
 async function doFormat(){
@@ -352,12 +384,15 @@ async function doFormat(){
 }
 
 async function doWrite(){
-  if(!SELECTED){ alert('先在左侧选中一个 dump 文件'); return; }
+  if(!HAS_CARD){ alert('先点「读取并破解」，确认卡片结构之后再写入'); return; }
+  const p = await api('/api/pickdump', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  if(p && p.cancelled) return;
+  if(!p || !p.path){ alert((p && p.error) || '没有选择 dump 文件'); return; }
   const target = document.getElementById('iUid').textContent;
-  if(!confirm(`即将把 ${SELECTED}\n写入当前放在读卡器上的这张卡（UID: ${target}）\n\n确认继续？`)) return;
+  if(!confirm(`即将把\n${p.path}\n\n写入当前卡（UID: ${target}）\n同时会尝试写入 UID——只有魔术卡（CUID/FUID）能改，普通卡会被拒绝。\n\n确认继续？`)) return;
   setBusy(true);
   beginUI();
-  const body = JSON.stringify({file: SELECTED, write_uid: document.getElementById('uidChk').checked});
+  const body = JSON.stringify({file: p.path, write_uid: true});
   const r = await api('/api/write', {method:'POST', headers:{'Content-Type':'application/json'}, body});
   if(!r.started){ setBusy(false); alert('已有任务在运行'); return; }
   poll();
@@ -367,7 +402,7 @@ async function quit(){
   if(confirm('退出门禁卡工具？')){ await api('/api/quit',{method:'POST'}); window.close(); }
 }
 
-refreshStatus(); refreshDumps(); setFile(null);
+refreshStatus(); renderSectors('', 0); document.getElementById('curFile').textContent = '当前：未读取';
 setInterval(refreshStatus, 5000);
 </script>
 </body>

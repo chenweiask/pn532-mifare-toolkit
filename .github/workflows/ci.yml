@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.x"
+          python-version: "3.12"
       - name: Python 语法
         run: python -m compileall -q app.py pn532.py tools/
       - name: Shell 语法
@@ -20,8 +20,10 @@ jobs:
         run: |
           NFC_NO_GUI=1 python3 app.py > /tmp/app.log 2>&1 &
           for i in $(seq 1 50); do sleep 0.2; [ -f .port ] && break; done
+          echo "--- 后端日志 ---"; cat /tmp/app.log
+          echo "--- 目录 ---"; ls -a | head
           PORT=$(cat .port)
-          curl -s "http://127.0.0.1:$PORT/api/ping"
+          curl -s "http://127.0.0.1:$PORT/api/ping"; echo
           curl -s "http://127.0.0.1:$PORT/" | grep -q "PN532" && echo "ui ok"
       - name: 驱动模块可导入（不依赖 libnfc）
         run: python -c "import pn532; print(pn532.__doc__.splitlines()[0])"

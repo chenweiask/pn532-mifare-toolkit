@@ -231,11 +231,55 @@ def scan_card():
 
 
 def parse_block_keys(lines):
+    """mfoc 逐块打印 “Block NN, type A|B, key HEX”：记下每块是用哪一把钥匙读出来的。"""
     out = {}
     for ln in lines:
         m = BLOCK_RE.match(ln)
         if m:
-            out[int(m.group(1))] = m.group(3).lower()
+            out[int(m.group(1))] = (m.group(3).upper(), m.group(2))
+    return out
+
+
+def norm_keys(keys):
+    """密钥表统一成 {扇区: {'a': hex|None, 'b': hex|None}}。
+
+    老 sidecar 记的是 {扇区: [hex, 'A']}——只有打开扇区时用的那一把，
+    没有 KeyA/KeyB 的区分（这本身就是原来标错类型的原因）。
+    """
+    out = {}
+    for s, v in (keys or {}).items():
+        slot = {'a': None, 'b': None}
+        if isinstance(v, dict):
+            if v.get('a'):
+                slot['a'] = str(v['a']).upper()
+            if v.get('b'):
+                slot['b'] = str(v['b']).upper()
+        elif isinstance(v, (list, tuple)) and v:
+            kt = str(v[1]).upper() if len(v) > 1 else 'A'
+            slot['b' if kt == 'B' else 'a'] = str(v[0]).upper()
+        elif isinstance(v, str) and v:
+            slot['a'] = v.upper()
+        out[str(s)] = slot
+    return out
+
+
+def sector_keys(data, sak=None):
+    """从 dump 的扇区尾块取每扇区的 KeyA / KeyB。
+
+    mfoc 0.10.7 对每个扇区先攻 KeyA 再攻 KeyB，并把解出来的两把都写回 dump 的
+    尾块（读卡时卡只在尾块返回 00），所以完整 dump 里两把钥匙都在。00 表示这一把
+    没解出来——门禁侧也可能真的用全零密钥，这种卡无法区分，按未解出处理更安全。
+    """
+    if sak is None:
+        sak = 0x18 if len(data) > 1024 else (0x09 if len(data) <= 320 else 0x08)
+    out = {}
+    for sno, blocks in pn532.sectors_for(sak):
+        t = blocks[-1] * 16
+        if t + 16 > len(data):
+            continue
+        ka, kb = data[t:t + 6], data[t + 10:t + 16]
+        out[sno] = {'a': ka.hex().upper() if ka.strip(b'\x00') else None,
+                    'b': kb.hex().upper() if kb.strip(b'\x00') else None}
     return out
 
 
@@ -328,9 +372,23 @@ def do_read():
         dump = dump + b'\x00' * (size - len(dump))
 
     keys = {}
-    for b, k in bk.items():
+    for b, (k, kt) in bk.items():
         s = sector_of_block(b, card['sak'])
-        keys[s] = k
+        slot = keys.setdefault(s, {'a': None, 'b': None})
+        if not slot[kt.lower()]:
+            slot[kt.lower()] = k
+    # 尾块是权威来源（mfoc 把每个扇区解出来的 KeyA/KeyB 都写回去了）；
+    # 日志里逐块的认证结果只用来补尾块缺的那一把（mfoc 中途断掉时）。
+    tail = sector_keys(dump, card['sak'])
+    for s, slot in tail.items():
+        cur = keys.setdefault(s, {'a': None, 'b': None})
+        cur['a'] = cur['a'] or slot['a']
+        cur['b'] = cur['b'] or slot['b']
+    keys = {s: v for s, v in sorted(keys.items())}
+    both = sum(1 for v in keys.values() if v['a'] and v['b'])
+    one = sum(1 for v in keys.values() if bool(v['a']) != bool(v['b']))
+    log('密钥：%d 个扇区 KeyA/KeyB 两把都拿到，%d 个只有一把'
+        % (both, one))
     log('破解完成：%d/%d 块' % (len(bk), need))
     with LOCK:
         JOB['progress'] = 85
@@ -340,12 +398,12 @@ def do_read():
     with open(fn, 'wb') as f:
         f.write(dump)
     with open(fn + '.json', 'w') as f:
-        json.dump({'card': card, 'keys': {str(s): [k.upper(), 'A'] for s, k in sorted(keys.items())}}, f)
+        json.dump({'card': card, 'keys': {str(s): v for s, v in keys.items()}}, f)
     STATE['last_dump'] = fn
     log('数据已就绪（要留存点「保存为 dump…」）')
     return {'file': os.path.basename(fn), 'path': fn, 'card': card, 'dump': dump.hex(),
             'size': size, 'blocks': len(bk), 'need': need, 'complete': len(bk) >= need,
-            'keys': {str(s): [k.upper(), 'A'] for s, k in sorted(keys.items())}}
+            'keys': {str(s): v for s, v in keys.items()}}
 
 
 def ensure_blank_keys():
@@ -715,18 +773,27 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     return self._send(404, {'error': 'not found'})
                 data = open(fp, 'rb').read()
+                # 尾块优先（现有 dump 里两把钥匙都在，老 sidecar 只记了一把，
+                # 而且那把的类型当年被写死成 'A'），sidecar 只用来补尾块为空的位置。
+                keys = sector_keys(data)
                 side = fp + '.json'
+                card = None
                 if os.path.exists(side):
-                    meta = json.load(open(side))
-                    keys = meta.get('keys', {})
+                    try:
+                        meta = json.load(open(side))
+                    except Exception:
+                        meta = {}
                     card = meta.get('card')
-                else:
-                    kk = pn532.parse_keys_from_dump(data)
-                    keys = {str(s): [v[0].hex().upper(), 'A' if v[1] == 0x60 else 'B']
-                            for s, v in kk.items()}
-                    card = None
+                    for s, v in norm_keys(meta.get('keys')).items():
+                        if not s.isdigit():
+                            continue
+                        slot = keys.setdefault(int(s), {'a': None, 'b': None})
+                        slot['a'] = slot['a'] or v['a']
+                        slot['b'] = slot['b'] or v['b']
                 return self._send(200, {'name': name, 'size': len(data),
-                                        'hex': data.hex(), 'keys': keys, 'card': card})
+                                        'hex': data.hex(),
+                                        'keys': {str(s): v for s, v in sorted(keys.items())},
+                                        'card': card})
             return self._send(404, {'error': 'not found'})
         except Exception as e:
             return self._send(500, {'error': str(e)})

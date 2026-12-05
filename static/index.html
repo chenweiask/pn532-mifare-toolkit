@@ -107,9 +107,14 @@ pre.hex .off{color:#55647c}
 .sectable{width:100%;border-collapse:collapse;font-size:13px}
 .sectable td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 .sec:last-child td{border-bottom:0}
-.sec .meta{width:118px;padding-right:14px;border-right:1px solid var(--line)}
-.sec .meta div{line-height:1.75;white-space:nowrap}
+.sec .meta{width:150px;padding-right:14px;border-right:1px solid var(--line)}
+.sec .meta div{line-height:1.7;white-space:nowrap}
 .sec .meta .snum{color:#c9d6e8;font-variant-numeric:tabular-nums}
+.sec .meta .ky{display:flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11.5px}
+.sec .meta .kt{width:12px;flex:none;color:#71809a;font-family:-apple-system,sans-serif;font-size:10.5px}
+.sec .meta .ky code{color:#9ecbff;cursor:pointer;letter-spacing:.2px}
+.sec .meta .ky code:hover{text-decoration:underline}
+.sec .meta .ky code.none{color:#4d5a70;cursor:default;text-decoration:none;font-family:-apple-system,'PingFang SC',sans-serif;font-size:11.5px}
 .sec .meta .kind{color:#93a3bd;font-size:12.5px}
 .sec .meta .kind.warn{color:var(--warn)}
 .sec .blocks{font-family:var(--mono);font-size:11.5px;line-height:1.75;color:#8fa1b8}
@@ -189,8 +194,10 @@ pre.hex .off{color:#55647c}
       <div class="card" id="dataCard">
         <h2 style="display:flex;align-items:center;gap:10px">卡片数据
           <span class="hint" id="dataHint" style="white-space:nowrap">未读取</span>
+          <button class="btn" id="btnCopyKeys" onclick="doCopyKeys()" disabled
+                  style="margin-left:auto;width:auto;flex:none;padding:5px 12px;font-size:12px;white-space:nowrap">复制密钥表</button>
           <button class="btn" id="btnSaveData" onclick="doSaveData()" disabled
-                  style="margin-left:auto;width:auto;flex:none;padding:5px 12px;font-size:12px;white-space:nowrap">保存为 dump…</button>
+                  style="width:auto;flex:none;padding:5px 12px;font-size:12px;white-space:nowrap">保存为 dump…</button>
         </h2>
         <table class="sectable"><tbody id="sectors"></tbody></table>
       </div>
@@ -249,7 +256,13 @@ async function showDump(name){
   if(d.error) return;
   LAST = d;
   const n = (d.hex||'').length/2;
-  renderSectors(d.hex||'', Object.keys(d.keys||{}).length);
+  if(d.card){
+    document.getElementById('iUid').textContent = d.card.uid || '—';
+    document.getElementById('iType').textContent = d.card.type || '—';
+    document.getElementById('iAtqa').textContent = (d.card.atqa || '—') + ' / ' +
+      (typeof d.card.sak === 'number' ? d.card.sak.toString(16).padStart(2,'0').toUpperCase() : '—');
+  }
+  renderSectors(d.hex||'', d.keys||{});
 }
 
 // 1K：16 扇区 × 4 块；4K：前 32 扇区 × 4 块 + 8 扇区 × 16 块
@@ -266,22 +279,35 @@ function bytes(hex){
   return b;
 }
 
-function renderSectors(hex, have){
+function renderSectors(hex, keys){
   const box = document.getElementById('sectors');
   const layout = sectorLayout(hex.length/2);
   const b = bytes(hex||'');
+  const K = keys || {};
   let out = '';
   layout.forEach((sec, idx)=>{
     if(hex && sec.start*16 >= hex.length/2) return;   // 数据不够长就不画多余的扇区
     const trailer = b.slice((sec.start+sec.count-1)*16, (sec.start+sec.count)*16);
     const readable = trailer.length === 16;
-    const keyA = trailer.slice(0, 6).join('');
-    const enc = readable ? (keyA !== 'FFFFFFFFFFFF') : null;
+    // 后端给的是每扇区解析好的两把钥匙；老 dump 没带 keys 就按尾块自己推
+    //（mfoc 把解出来的 KeyA/KeyB 都写回尾块，00 表示这把没解出）
+    const kv = K[idx] || K[String(idx)] || {};
+    let ka = kv.a || null, kb = kv.b || null;
+    if(readable && !ka && !kb){
+      const t0 = trailer.slice(0, 6).join(''), t1 = trailer.slice(10, 16).join('');
+      if(t0 !== '000000000000') ka = t0;
+      if(t1 !== '000000000000') kb = t1;
+    }
+    const st = (ka && kb) ? ['ok', 'A + B 已破解']
+             : ka ? ['ok', '仅 KeyA'] : kb ? ['ok', '仅 KeyB'] : ['no', '未破解'];
 
-    // 左侧：扇区号 / 加密形式 / 是否破解，各占一行
+    // 左侧：扇区号 / KeyA / KeyB / 破解状态
     const meta = `<div class="snum">扇区 ${idx}</div>`
-      + `<div class="kind${enc ? ' warn' : ''}">${enc === null ? '—' : (enc ? '自定义密钥' : '出厂密钥')}</div>`
-      + `<div>${readable ? '<span class="badge ok">已破解</span>' : '<span class="badge no">未破解</span>'}</div>`;
+      + `<div class="ky"><span class="kt">A</span><code class="${ka?'':'none'}"`
+      + (ka ? ` title="点击复制" onclick="copyKey('${ka}')">${ka}` : `>未知`) + `</code></div>`
+      + `<div class="ky"><span class="kt">B</span><code class="${kb?'':'none'}"`
+      + (kb ? ` title="点击复制" onclick="copyKey('${kb}')">${kb}` : `>未知`) + `</code></div>`
+      + `<div><span class="badge ${st[0]}">${st[1]}</span></div>`;
 
     // 右侧：这个扇区每一块的 16 字节
     let body = '';
@@ -301,7 +327,39 @@ function renderSectors(hex, have){
   box.innerHTML = out;
   document.getElementById('dataHint').textContent = hex ? (Math.round(hex.length/2) + ' 字节') : '未读取';
   document.getElementById('btnSaveData').disabled = !hex;
-  if(hex) document.getElementById('iSec').textContent = (have||0) + ' / ' + layout.length;
+  if(hex) document.getElementById('iSec').textContent = Object.keys(K).length + ' / ' + layout.length;
+  document.getElementById('btnCopyKeys').disabled = !Object.keys(K).length;
+}
+
+// 写剪贴板：WKWebView 里 navigator.clipboard 不一定可用，备一条 execCommand 老路
+function copyText(t){
+  const ta = document.createElement('textarea');
+  ta.value = t;
+  ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch(e){}
+  document.body.removeChild(ta);
+  if(ok) return Promise.resolve(true);
+  if(navigator.clipboard) return navigator.clipboard.writeText(t).then(()=>true).catch(()=>false);
+  return Promise.resolve(false);
+}
+
+async function copyKey(k){
+  if(!k) return;
+  const ok = await copyText(k);
+  if(!ok) alert('复制失败，请手抄：' + k);
+}
+
+async function doCopyKeys(){
+  const K = (LAST && LAST.keys) || {};
+  const idxs = Object.keys(K).sort((a,b)=>a-b);
+  if(!idxs.length){ alert('还没有读到密钥'); return; }
+  let s = '扇区\tKeyA\tKeyB\n';
+  idxs.forEach(i=>{ const v = K[i] || {}; s += `${i}\t${v.a||'-'}\t${v.b||'-'}\n`; });
+  const ok = await copyText(s);
+  if(ok) alert('密钥表已复制到剪贴板\\n\\n' + s);
+  else alert('复制失败，手工抄一下：\\n\\n' + s);
 }
 
 let JOBT0 = null;
@@ -359,7 +417,7 @@ function applyResult(r){
     document.getElementById('needRead').hidden = true;
     document.getElementById('writeHint').hidden = false;
     if(r.file) CURFILE = r.file;
-    renderSectors(r.dump||'', Object.keys(r.keys||{}).length);
+    renderSectors(r.dump||'', r.keys||{});
     setBusy(false);   // 任务结束：写卡按钮此时才该亮
     if(r.need) CURCAP = r.need * 16;
     if(r.blocks !== undefined){
@@ -457,7 +515,7 @@ async function quit(){
   if(confirm('退出门禁卡工具？')){ await api('/api/quit',{method:'POST'}); window.close(); }
 }
 
-refreshStatus(); renderSectors('', 0);
+refreshStatus(); renderSectors('', {});
 setInterval(refreshStatus, 5000);
 </script>
 </body>

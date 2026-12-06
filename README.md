@@ -76,7 +76,10 @@ brew install libnfc mfcuk && bash scripts/build_mfoc.sh
 ```bash
 APP_NAME="Card Tool" bash scripts/make_dmg.sh          # 换名字
 APP_VERSION=1.2.0 bash scripts/make_dmg.sh             # 指定版本号
+DMG_NAME=card-tool-1.2.0.dmg bash scripts/make_dmg.sh  # 只换 dmg 文件名
 ```
+
+Release 里的资产是 ASCII 名（GitHub 会把中文吃掉）：`pn532-mifare-toolkit-<版本>-arm64.dmg`。
 
 推 `v*` tag 会触发 `.github/workflows/release.yml`：在 macos-latest（Apple Silicon）上打一个
 dmg，自动附到 GitHub Release；`Actions → release → Run workflow` 也能手动出一版，只当构建产物

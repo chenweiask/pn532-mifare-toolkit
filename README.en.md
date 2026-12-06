@@ -80,7 +80,10 @@ aborts the build.
 ```bash
 APP_NAME="Card Tool" bash scripts/make_dmg.sh          # rename
 APP_VERSION=1.2.0 bash scripts/make_dmg.sh             # set version
+DMG_NAME=card-tool-1.2.0.dmg bash scripts/make_dmg.sh  # only rename the dmg
 ```
+
+Release assets use ASCII names (GitHub strips non-ASCII): `pn532-mifare-toolkit-<version>-arm64.dmg`.
 
 Pushing a `v*` tag triggers `.github/workflows/release.yml`: it builds one DMG on
 macos-latest (Apple Silicon) and attaches it to the GitHub Release. `Actions → release →

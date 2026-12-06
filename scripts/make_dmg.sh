@@ -3,6 +3,7 @@
 #
 #   bash scripts/make_dmg.sh
 #   APP_NAME="Card Tool" bash scripts/make_dmg.sh
+#   DMG_NAME=card-tool-1.2.0-arm64.dmg bash scripts/make_dmg.sh   # 只改 dmg 文件名
 #   CODESIGN_ID="Developer ID Application: 你的名字 (TEAMID)" NOTARY_PROFILE=acprofile \
 #     bash scripts/make_dmg.sh          # 正式签名 + 公证（需要 Apple 开发者账号）
 #
@@ -234,7 +235,8 @@ rm -rf "$TESTDATA"
 if [ "$bad" != 0 ]; then echo "打包有问题，不出 DMG"; exit 1; fi
 
 ARCH="$(lipo -archs "$MACOS/NFCWindow" 2>/dev/null | tr ' ' '_')"
-DMG="$OUT/$APP_NAME-$VER-${ARCH:-universal}.dmg"
+# GitHub Release 会把资产名里的中文吃掉（门禁卡工具 → "-"），CI 里用 DMG_NAME 换成 ASCII 名
+DMG="$OUT/${DMG_NAME:-$APP_NAME-$VER-${ARCH:-universal}.dmg}"
 
 echo "== 6/6 生成 DMG =="
 STAGE="$OUT/dmgroot"

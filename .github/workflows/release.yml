@@ -67,6 +67,14 @@ jobs:
           set -euo pipefail
           ls -lh dist
 
+          NOTES="自包含的 macOS 版（Apple Silicon），内置 mfoc / nfckeys / libnfc，目标机不用装 Homebrew。
+          下载 dmg，拖进「应用程序」就能双击用。
+
+          这是 ad-hoc 签名，第一次打开会被 Gatekeeper 拦：右键 →「打开」，或者
+            xattr -dr com.apple.quarantine /Applications/门禁卡工具.app
+
+          改动见提交记录：https://github.com/$REPO/commits/$TAG"
+
           # 按 tag 找 release（列表里带 draft：tag 被删过时 release 会退化成 draft）
           rel_id() {
             gh api "repos/$REPO/releases?per_page=100" \
@@ -75,15 +83,15 @@ jobs:
 
           ID="$(rel_id || true)"
           if [ -z "$ID" ]; then
-            # 没有就新建，更新说明用提交记录自动生成
+            # 没有就新建
             gh release create "$TAG" --repo "$REPO" \
-              --title "门禁卡工具 $TAG" --generate-notes || echo "create 没成功，再查一次"
+              --title "门禁卡工具 $TAG" --notes "$NOTES" || echo "create 没成功，再查一次"
             ID="$(rel_id || true)"
           fi
           [ -n "$ID" ] || { echo "找不到也建不出 $TAG 的 release"; exit 1; }
 
-          # draft 状态发不出去，先发布
-          gh api -X PATCH "repos/$REPO/releases/$ID" -F draft=false >/dev/null
+          # draft 状态发不出去，先发布；附言每次都刷新
+          gh api -X PATCH "repos/$REPO/releases/$ID" -F draft=false -f body="$NOTES" >/dev/null
 
           # 重跑同一个 tag 时先删旧 dmg，别留历史资产
           for aid in $(gh api "repos/$REPO/releases/$ID/assets" \

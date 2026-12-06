@@ -59,7 +59,9 @@ Manual equivalent: `brew install libnfc mfcuk && bash scripts/build_mfoc.sh`
 ## Packaging (DMG)
 
 `bash scripts/make_dmg.sh` produces `dist/<name>-<version>-<arch>.dmg`; drag the app into
-`/Applications` and double-click. Unlike `build_app.sh` (a thin shell that runs `app.py`
+`/Applications` and double-click. If you don't want to build it yourself, grab the DMG
+(Apple Silicon) from [Releases](https://github.com/chenweiask/pn532-mifare-toolkit/releases).
+Unlike `build_app.sh` (a thin shell that runs `app.py`
 from the checkout, so it breaks when moved), the DMG is self-contained:
 
 - `Contents/Resources/app/` — `app.py`, `pn532.py`, `static/index.html` (stdlib only)

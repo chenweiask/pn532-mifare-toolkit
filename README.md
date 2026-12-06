@@ -58,6 +58,8 @@ brew install libnfc mfcuk && bash scripts/build_mfoc.sh
 ## 打包分发（DMG）
 
 `bash scripts/make_dmg.sh` 生成 `dist/门禁卡工具-<版本>-<架构>.dmg`，拖进「应用程序」就能双击用。
+不想自己打的话，直接下 [Releases](https://github.com/chenweiask/pn532-mifare-toolkit/releases)
+里的 dmg（Apple Silicon）。
 和 `build_app.sh` 的区别：`build_app.sh` 的 `.app` 只是个壳，跑的是**仓库里**那份 `app.py`，
 换台机器、挪个路径就废了；`make_dmg.sh` 打的是自包含的包：
 

@@ -50,33 +50,40 @@
 | mfoc 退出码 0 但没有 `Block` 行 | mfoc 遇到第一个错误就中止了，但仍然写了空 dump。重试一次；判断只看块数 |
 | 只有前 8 个扇区能开 | 混合密钥卡，正常。mfoc 会用已知密钥继续嵌套攻击后面的扇区 |
 | 覆盖 60/64 块 | 部分成功。缺的块先重跑一次，再不行才上 mfcuk |
-| 一个扇区都开不了 | 才轮到 mfcuk（DarkSide）。注意它可能卡在 `NP_ACTIVATE_FIELD` 无限循环，UI 里勾选后再跑，日志会折叠 |
+| 一个扇区都开不了 | 才轮到 mfcuk（DarkSide）。它在 PN532 HSU 上可能卡进 `NP_ACTIVATE_FIELD` 无限循环，所以**默认不跑**：要试就在启动前 `NFC_ALLOW_MFCUK=1`（源码：`NFC_ALLOW_MFCUK=1 python3 app.py`；App：先 `launchctl setenv NFC_ALLOW_MFCUK 1` 再打开） |
 | 默认密钥表全失败但 SAK 是 0x08 | 可能是 MIFARE Plus SL2/SL3，攻不进，直接放弃 |
 
 自己写脚本时的一条：**不要手工拿 20 个密钥 × 16 扇区去试**。PN532 每次错密钥会卡满
 1 秒超时，合计十几分钟无声等待。试一次默认密钥，然后交给 mfoc。
 
-## 五、写卡
+## 五、写卡 / 抹卡（`nfckeys`）
 
-| 症状 | 原因 / 处理 |
+写卡和格式化都走 `nfckeys`（不是 nfc-mfclassic），日志照这几行读：
+
+| 日志 | 含义 / 处理 |
 |---|---|
-| `Expected MIFARE Classic card with UID starting as… Aborting!` | 忘了命令结尾的 `f`（接受任意 UID） |
-| `Unlock command [1/2]: failed` | 部分 CUID 卡只接受直接写 block 0；可继续，但 UID 复制可能失败 |
-| `Failure to write to data block N` 后停下 | 只写了一半，属于半编程状态。读回 diff 确认关键块，必要时格式化重写 |
-| 写成功但刷不开门 | ① 原卡 UID 未复制（普通卡）；② 尾块 Key A 是全 0 导致读卡器 Key A 认证失败；③ 只设了 Key A 而原卡是 Key B |
-| 目标卡不认出厂密钥也认不出源密钥 | 先按「现卡现钥」探测：用出厂密钥文件读一次，再用源 dump 当密钥文件读一次，哪个能读通就用哪个写 |
+| `WRT 3 NOAUTH` / `FMT 3 NOAUTH` | 这个扇区的候选密钥全都认证不过：目标卡被改过密钥，别硬写 |
+| `WRT 3 WRITEF` | 认证过了但写不进去：该扇区 ACL 是写保护，或那张卡不是可写的 M1 |
+| `没写进去的块：4,5,…` | 回读比对的结论：这些块和 dump 不一致。块号落在哪个扇区，就是那个扇区没写进去 |
+| `UID 没写进去：这张不是魔术卡（普通卡 block 0 只读）…` | 数据写对了但 UID 复制不了。门禁若校验 UID 就刷不开，得换 CUID/FUID 魔术卡 |
+| `数据校验（不含块 0 和尾块）：不一致` | 和 dump 有差异，看上面「没写进去的块」；卡中途移动过就重写一次 |
+| `回读校验失败：…` | 是**回读这一步**没跑通（读卡器没响应 / 卡离开线圈），不代表数据错。放好卡再点一次写入 |
+| 写成功但刷不开门 | ① 原卡 UID 没复制进去（普通卡）；② 只写了数据区、密钥区没写对（原卡用 Key B，克隆卡只有 Key A）；③ 门禁还校验了记录/计数器块 |
+
+尾块读出来 Key A 恒为 0 这件事工具已经处理了：写之前用 Key B 补 Key A（Key B 也是 0 就补
+`FFFFFFFFFFFF`），见 [how-it-works](how-it-works.md) §4。所以「Key A 全 0」不会是这一版的问题。
 
 ## 六、软件 / 界面
 
 | 症状 | 原因 / 处理 |
 |---|---|
 | 双击 .app 没反应 | 换过二进制后 ad-hoc 签名失效：`codesign --force --deep --sign - <app>`，或重新跑 `scripts/build_app.sh` |
-| App 里点「读取」报「mfoc 未找到」 | **v1.0.1 及更早的 dmg 有这个问题**：`app.py` 只认 `app.py/bin`，而包里二进制在 `Contents/Resources/bin`，于是 `MFOC` 为空（源码跑不会有这现象）。升级到 v1.0.2+；`make_dmg.sh` 现在会在打包时直接验这条路径 |
+| App 里点「读取」报「mfoc 未找到」 | `app.py` 没找到包内二进制。正常布局是 `Contents/Resources/app/app.py` + `Contents/Resources/bin/mfoc`，`BIN` 要能从代码目录回退到上一层的 `bin/`。`bash scripts/make_dmg.sh` 打包时会直接验这条路径，不过就拒绝出 dmg；自己改过包的话按这个布局对回去 |
 | 窗口不能拖动 | 标题栏隐藏后没有可拖区域。本仓库的 `NFCWindow.swift` 已开 `isMovableByWindowBackground` |
 | 点按钮没反应 | 检查后端 `GET /api/job` 是否 `id 0, state idle`（说明请求没发出去，是前端问题）；WKWebView 默认不支持 `alert/confirm`，本仓库已在 AppDelegate 里实现 |
 | 关窗后端口还被占 | 关窗会 POST `/api/quit` 退出后端；如果残留，`ps -eo pid,command \| grep "[a]pp.py"` 后按 PID kill |
 | 界面一直「设备未连接」 | 先跑 `tools/probe.py` 确认硬件，再看 App 里选的串口（`NFC_DEVICE`） |
-| 端口冲突 | 删掉 `~/.../pn532-mifare-toolkit/.port` 再启动；端口是动态分配的 |
+| 端口冲突 | 删掉 `.port` 再启动：源码跑是仓库根目录的 `.port`，App 里是 `~/Library/Application Support/门禁卡工具/.port`。端口本身是动态分配的 |
 
 ## 七、首次打开被拦（「Apple 无法验证…」只有「完成 / 移到废纸篓」）
 

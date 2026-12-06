@@ -234,7 +234,7 @@ BLOCK_RE = re.compile(r'^Block\s+(\d+),\s*type\s+([AB]),\s*key\s+([0-9a-fA-F]+)'
 
 # Homebrew 前缀：Apple Silicon 在 /opt/homebrew，Intel 在 /usr/local。
 # .app 由 Finder 启动时 PATH 只有 /usr/bin:/bin:/usr/sbin:/sbin，所以这里主动补齐，
-# 否则 Intel 机器上会用 which() 找不到 nfc-list / nfc-mfclassic。
+# 否则 Intel 机器上用 which() 找不到 brew 装的 mfcuk（可选兜底）和 libnfc 自带工具。
 BREW_BINS = [os.path.join(p, 'bin') for p in ('/opt/homebrew', '/usr/local')
              if os.path.isdir(os.path.join(p, 'bin'))]
 if BREW_BINS:
@@ -250,7 +250,6 @@ def _tool(name, *cands):
 
 MFOC = os.environ.get('NFC_MFOC') or _tool('mfoc', os.path.join(BIN, 'mfoc'))
 MFCUK = _tool('mfcuk', os.path.join(BIN, 'mfcuk'))
-MFCLASSIC = _tool('nfc-mfclassic', os.path.join(BIN, 'nfc-mfclassic'))
 # 用已知密钥直接读卡的读取器（不做任何破解，见 nfckeys.c）
 NFCKEYS = os.environ.get('NFC_NFCKEYS') or _tool('nfckeys', os.path.join(BIN, 'nfckeys'))
 TMP = os.path.join(BASE, 'tmp')

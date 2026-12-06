@@ -63,9 +63,11 @@
 
 ## 换成独立读卡器行不行
 
-行。任何 libnfc 支持的读卡器（ACR122U、PN532 USB 版等）都能用本工具的 libnfc 部分，
-把 `LIBNFC_DEFAULT_DEVICE` 换成对应后端即可（例如 `acr122_usb`）。
-只有 `pn532.py`（原生 HSU 驱动）和 App 的设备自检是绑 PN532 串口的。
+分两半看。libnfc 那一半（`mfoc` / `nfckeys`）本来就与后端无关：任何 libnfc 支持的读卡器
+（ACR122U、PN532 USB 版等）都能用，把 `LIBNFC_DEFAULT_DEVICE` 换成对应后端即可
+（例如 `acr122_usb`）。
+App 那一半不行：`app.py` 每次操作都会把 `LIBNFC_DEFAULT_DEVICE` 强制写成
+`pn532_uart:<串口>:115200`，`pn532.py` 又是直接开串口的 HSU 实现——换读卡器要改这两处。
 
 ## 适配与验证范围
 

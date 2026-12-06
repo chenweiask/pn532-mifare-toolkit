@@ -46,15 +46,21 @@ HSU mode — otherwise the power LED is lit and the UART stays completely mute.
 git clone https://github.com/chenweiask/pn532-mifare-toolkit.git
 cd pn532-mifare-toolkit
 
-bash scripts/install_deps.sh      # brew: libnfc + mfcuk, build mfoc into bin/
+bash scripts/install_deps.sh      # brew: libnfc + mfcuk, build mfoc / nfckeys into bin/
 python3 tools/probe.py            # expect "PN532 v1.6 (IC 0x32)" + card UID
 python3 app.py                    # opens the UI in your browser
 bash scripts/build_app.sh         # or package it as a double-clickable .app
 bash scripts/make_dmg.sh          # or build a shareable .dmg (see below)
 ```
 
-Manual equivalent: `brew install libnfc mfcuk && bash scripts/build_mfoc.sh`
-(mfoc is not packaged by Homebrew).
+`install_deps.sh` does four things: installs `libnfc` and `mfcuk`, builds `mfoc` from
+source (Homebrew does not package it), and builds `nfckeys` (known-key read / write /
+format). Manual equivalent:
+
+```bash
+brew install libnfc mfcuk
+bash scripts/build_mfoc.sh && bash scripts/build_nfckeys.sh
+```
 
 ## Packaging (DMG)
 
@@ -74,8 +80,10 @@ from the checkout, so it breaks when moved), the DMG is self-contained:
   straight from a read-only DMG
 
 Before writing the DMG the script verifies itself: no leftover `/opt/homebrew` paths,
-`mfoc --help` actually runs, and the backend is started once and pinged. Any failure
-aborts the build.
+`mfoc --help` actually runs, the backend is started once and pinged, and the backend is
+confirmed to resolve the bundled `mfoc` / `nfckeys` (`app.py` sits in `Resources/app/`
+while the binaries are in `Resources/bin/` — a wrong path there makes every read fail
+with "mfoc not found"). Any failure aborts the build.
 
 ```bash
 APP_NAME="Card Tool" bash scripts/make_dmg.sh          # rename
@@ -133,6 +141,10 @@ sources (or a written offer) as the GPL requires — the upstream URL is in
 1. Plug in the reader, open the app — the header shows the firmware version.
 2. Lay the card flat on the coil, hit Scan; confirm UID/SAK before anything else.
 3. "Read & crack": default keys first, then nested attack; live progress and log.
+   mfcuk (DarkSide) only runs when nothing else got in, and it is **off by default**
+   because it tends to spin in `NP_ACTIVATE_FIELD` on PN532 HSU — enable it with
+   `NFC_ALLOW_MFCUK=1 python3 app.py` (or `launchctl setenv NFC_ALLOW_MFCUK 1` before
+   opening the .app).
 4. Pick a sector to inspect blocks in the hex viewer.
 5. Clone: put a CUID magic card on the coil, select a dump, write. The card is read
    back and diffed block by block afterwards.
@@ -180,9 +192,9 @@ and device naming — not verified.
 | DIP switches not in HSU, or board preset to I2C / 9600 | ❌ will not work |
 
 The device node is re-discovered by globbing `/dev/cu.*` before every operation, and child
-processes (mfoc / mfcuk / nfc-list) inherit the current node via `LIBNFC_DEFAULT_DEVICE`,
-so replugging or swapping boards needs no reconfiguration. Set `NFC_DEVICE` when more than
-one adapter is plugged in.
+processes (mfoc / nfckeys, plus mfcuk when `NFC_ALLOW_MFCUK=1`) inherit the current node via
+`LIBNFC_DEFAULT_DEVICE`, so replugging or swapping boards needs no reconfiguration. Set
+`NFC_DEVICE` when more than one adapter is plugged in.
 
 ## Driver: nothing to install
 

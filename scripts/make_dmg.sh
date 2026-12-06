@@ -14,7 +14,11 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="${APP_NAME:-门禁卡工具}"
-VER="${APP_VERSION:-$(git -C "$ROOT" describe --tags --always 2>/dev/null || echo 1.0)}"
+# 版本号：APP_VERSION 优先；否则取最近的 tag 并去掉 v 前缀（v1.0.0 → 1.0.0）。
+# 不用 `describe --always`：工作区有未提交改动时会得到 v1.0.0-3-gabc1234，
+# dmg 名字和 Info.plist 里都没法看。
+VER="${APP_VERSION:-$(git -C "$ROOT" describe --tags --abbrev=0 2>/dev/null | sed 's/^v//')}"
+VER="${VER:-0.0.0}"     # 没指定也没有 tag（比如下载的 zip）时的兜底
 OUT="$ROOT/dist"
 APP="$OUT/$APP_NAME.app"
 RES="$APP/Contents/Resources"

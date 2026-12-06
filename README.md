@@ -41,18 +41,19 @@ Mac ──USB──> USB-TTL(PL2303) ──VCC/GND/TX/RX──> PN532 红板 ─
 git clone https://github.com/chenweiask/pn532-mifare-toolkit.git
 cd pn532-mifare-toolkit
 
-bash scripts/install_deps.sh      # brew 装 libnfc + mfcuk，源码编 mfoc 到 bin/
+bash scripts/install_deps.sh      # brew 装 libnfc + mfcuk，源码编 mfoc / nfckeys 到 bin/
 python3 tools/probe.py            # 应输出 PN532 v1.6 (IC 0x32) + 卡的 UID
 python3 app.py                    # 起界面，浏览器自动打开
 bash scripts/build_app.sh         # 或者打包成 .app 双击用
 bash scripts/make_dmg.sh          # 打包成能发给别人的 dmg（见下一节）
 ```
 
-`install_deps.sh` 会做三件事：装 `libnfc`、装 `mfcuk`、从源码编译 `mfoc`
-（Homebrew 不打包 mfoc）。不想跑脚本就手动：
+`install_deps.sh` 会做四件事：装 `libnfc`、装 `mfcuk`、从源码编译 `mfoc`（Homebrew
+不打包）、编译 `nfckeys`（用已知密钥读卡 / 写卡 / 格式化）。不想跑脚本就手动：
 
 ```bash
-brew install libnfc mfcuk && bash scripts/build_mfoc.sh
+brew install libnfc mfcuk
+bash scripts/build_mfoc.sh && bash scripts/build_nfckeys.sh
 ```
 
 ## 打包分发（DMG）
@@ -71,7 +72,9 @@ brew install libnfc mfcuk && bash scripts/build_mfoc.sh
   `~/Library/Application Support/门禁卡工具/`，不往 app 包里写——所以直接从 dmg 里跑也行
 
 脚本会自己验一遍再出 dmg：检查包内没有残留的 `/opt/homebrew` 依赖、真的跑一次 `mfoc --help`、
-真起一次后端 ping `/`，任何一项不过就退出。
+真起一次后端 ping `/`、并确认后端起得来时能定位到包里的 `mfoc` / `nfckeys`
+（`app.py` 在 `Resources/app/`、二进制在 `Resources/bin/`，路径算错的话读卡会报「mfoc 未找到」），
+任何一项不过就退出，不出 dmg。
 
 ```bash
 APP_NAME="Card Tool" bash scripts/make_dmg.sh          # 换名字
@@ -134,6 +137,9 @@ mfoc 中段没有细粒度事件，所以**百分比是估算**：后端按同�
 1. 插好读卡器，双击 App。右上角显示「设备已连接」+ 固件版本。
 2. 把卡平放在线圈上，点「扫描」——显示 UID / SAK 之后才继续。
 3. 点「读取并破解」。默认密钥表先过一遍，失败再走嵌套攻击；进度和日志实时刷。
+   全都攻不进时才轮到 mfcuk（DarkSide）——它在 PN532 HSU 上容易卡进
+   `NP_ACTIVATE_FIELD` 死循环，所以**默认关闭**，要试就 `NFC_ALLOW_MFCUK=1 python3 app.py`
+   （或者 `launchctl setenv NFC_ALLOW_MFCUK 1` 后再开 App）启动。
 4. 读完后左边列出每个扇区的 Key A / Key B / 状态，点扇区看块内容。
 5. 复制：把 CUID 魔术卡放上去，选一个 dump，点「写入」。写完自动读回逐块比对。
 
@@ -171,8 +177,9 @@ macOS 14 及以上（Apple Silicon / Intel 都行）。原生 `.app` 外壳用 W
 | PN532 v1.5 或克隆固件 | ⚠️ 理论可用（不校验固件版本） |
 | 模块 DIP 不在 HSU，或出厂预置成 I2C / 9600 | ❌ 不可用 |
 
-为什么不写死设备名：串口节点每次操作重新 glob `/dev/cu.*`，子进程（mfoc / mfcuk /
-nfc-list）通过 `LIBNFC_DEFAULT_DEVICE` 跟着当前节点走，插拔、换板子都不用改配置。
+为什么不写死设备名：串口节点每次操作重新 glob `/dev/cu.*`，子进程（mfoc / nfckeys，
+以及传了 `NFC_ALLOW_MFCUK=1` 时的 mfcuk）通过 `LIBNFC_DEFAULT_DEVICE` 跟着当前节点走，
+插拔、换板子都不用改配置。
 
 已知会出问题的地方：
 
@@ -208,8 +215,8 @@ app.py              本地 HTTP 后端（stdlib ThreadingHTTPServer，只监听 
 pn532.py            PN532 HSU 帧协议 + MIFARE 读块辅助（纯 stdlib，POSIX）
 static/index.html   单文件前端（深色主题，扇区表 + hex 查看器 + 实时日志）
 NFCWindow.swift     原生 WKWebView 窗口（~90 行，不依赖 Chrome）
-nfcblock.c          libnfc 的 C 辅助（按块读写）
-scripts/            install_deps.sh / build_mfoc.sh / build_app.sh / make_dmg.sh（打包 dmg）
+nfckeys.c           用已知密钥读 / 写 / 格式化卡（libnfc，不做破解；dmg 里带的就是它）
+scripts/            install_deps.sh / build_mfoc.sh / build_nfckeys.sh / build_app.sh / make_dmg.sh
 tools/              probe.py（链路自检）/ linkcheck.py（串口诊断）/ gen_icon.py / screenshot.py（重生成 README 截图）
 docs/               接线、驱动、原理、排查
 ```

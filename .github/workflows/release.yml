@@ -110,11 +110,17 @@ jobs:
           [ -n "$ID" ] || die "建不出 $TAG 的 release：${LAST:-见 summary}"
           note "release id: $ID"
 
-          # draft 状态发不出去，先发布；附言每次都刷新
-          if ! OUT="$(gh api -X PATCH "repos/$REPO/releases/$ID" -F draft=false -f body="$NOTES" 2>&1)"; then
-            note "### 刷新附言失败"; note '```'; printf '%s\n' "$OUT" >> "$SUM"; note '```'
-            die "刷新 Release 附言失败"
-          fi
+          # 附言只是文案：PATCH 偶尔会抽风（v1.0.0 第一次跑就是死在这一步），重试三次，
+          # 还是不行就记一笔继续——真正重要的是 dmg 资产和 release 对外可见（后面各有一道校验）。
+          patched=0
+          for i in 1 2 3; do
+            if OUT="$(gh api -X PATCH "repos/$REPO/releases/$ID" -F draft=false -f body="$NOTES" 2>&1)"; then
+              patched=1; break
+            fi
+            note "### 刷新附言失败（第 $i 次）"; note '```'; printf '%s\n' "$OUT" >> "$SUM"; note '```'
+            sleep 3
+          done
+          [ "$patched" = 1 ] || echo "::warning::附言没刷新成功，继续处理 release（文案不影响下载）"
 
           # 重跑同一个 tag 时先删旧 dmg，别留历史资产
           for aid in $(gh api "repos/$REPO/releases/$ID/assets" \
@@ -135,3 +141,11 @@ jobs:
           ASSETS="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' 2>&1 || true)"
           note "### 资产"; printf '%s\n' "$ASSETS" | tee -a "$SUM"
           printf '%s\n' "$ASSETS" | grep -q '\.dmg$' || die "release 里没有 dmg 资产：$ASSETS"
+
+          # draft 对外不可见，等于没发版：上面 PATCH 全失败时会落在这里
+          if [ "$(gh api "repos/$REPO/releases/$ID" --jq .draft 2>/dev/null)" = "true" ]; then
+            gh api -X PATCH "repos/$REPO/releases/$ID" -F draft=false >/dev/null 2>&1 || true
+            [ "$(gh api "repos/$REPO/releases/$ID" --jq .draft 2>/dev/null)" = "true" ] \
+              && die "release $ID 还是 draft，对外看不到"
+          fi
+          note "✅ $TAG 已发布，资产：$(printf '%s' "$ASSETS" | tr '\n' ' ')"

@@ -147,6 +147,26 @@ the only host requirement is the system Python 3 plus Xcode Command Line Tools (
 bundles libnfc/mfoc, but uses the system Python 3 — if the CLT is missing the launcher
 says so and kicks off the installer).
 
+## Android / iOS?
+
+No, and not planned. The blocker is not the UI (`static/index.html` drops into a WebView
+as-is) but device access:
+
+- A non-root Android app cannot open `/dev/ttyUSBx`; USB-TTL has to go through
+  `usb-serial-for-android`, so libnfc's `pn532_uart` (termios) is unusable. `mfoc` would either
+  need an NDK rebuild plus a USB-fd backend for libnfc, or a from-scratch reimplementation of its
+  Crypto1 auth/attack layer — the path that already burned this project once (see below).
+- Using the phone's own NFC (`android.nfc.tech.MifareClassic`) removes the dongle, but plenty of
+  phones ship NFC chipsets without MIFARE Classic, and nested / darkside attacks have to infer keys
+  from auth timeouts — slower than mfoc and device-dependent.
+- Both routes mean rewriting the device layer *and* the business layer: ~5–8 weeks for the dongle
+  route, ~4–6 weeks for the phone-NFC route (plus per-device testing), far above the upkeep of the
+  current macOS build.
+
+For reading / writing / formatting a card whose keys are **already known**, the open-source
+MIFARE Classic Tool (MCT) on Android does the job without root; coming back to this tool on a Mac
+is still the cheapest way to crack a card with unknown keys.
+
 ## Tested configuration and compatibility
 
 **Only one combination has been tested on real hardware**: PN532 V3 red board + a clone

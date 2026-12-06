@@ -145,6 +145,21 @@ macOS 14 及以上（Apple Silicon / Intel 都行）。原生 `.app` 外壳用 W
 宿主机只需要系统自带的 Python 3 和 Xcode Command Line Tools（dmg 版把 libnfc、mfoc
 都打进去了，但 Python 3 用的是系统那份——没装命令行工具时启动器会提示并帮你拉起安装）。
 
+## 安卓 / iOS？
+
+没做，短期内也不打算做。卡点不在界面（`static/index.html` 塞进 WebView 就能用），而在设备访问层：
+
+- 非 root 的安卓应用拿不到 `/dev/ttyUSBx`，USB-TTL 只能走 `usb-serial-for-android`，libnfc 的
+  `pn532_uart`（termios）直接不可用。于是 `mfoc` 要么用 NDK 重编并给 libnfc 写一个「USB fd 后端」，
+  要么照着它重写一遍 Crypto1 认证/攻击层——后者在这里已经踩过坑（见下一节）。
+- 换用手机自带 NFC（`android.nfc.tech.MifareClassic`）可以省掉 dongle，但不少机型的 NFC 芯片
+  根本不支持 MIFARE Classic，而且 nested / darkside 攻击得靠认证超时差异去推密钥，比 mfoc 慢、更吃机型。
+- 两条路都是「重写设备层 + 重写业务层」：dongle 路线 5–8 周，手机 NFC 路线 4–6 周（含逐机型验证），
+  维护成本远高于现在这套 macOS 版。
+
+只想在手机上读写 / 格式化**已经有密钥**的卡，用开源的 MIFARE Classic Tool（MCT）就够，不用 root；
+遇到不认识密钥的卡还是回到 mac 上用这个工具破一次最省事。
+
 ## 兼容性与验证边界
 
 **只有一种组合是实机验证过的**：PN532 V3 红板 + 山寨 PL2303 USB-TTL。

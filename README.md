@@ -15,7 +15,8 @@
 - 界面里逐扇区列出 **Key A 和 Key B 两把密钥**（mfoc 每个扇区先攻 A 再攻 B，都拿到就都填上），点一下复制，另有「复制密钥表」导出整张卡的扇区→A/B 对照
 - 十六进制查看器看块内容
 - 把 dump 写到 **CUID/FUID 魔术卡**（连 block 0 的 UID 一起写），写完自动读回比对
-- 导出 / 导入 dump，密钥表单独存成 `.json`（MIFARE 不会把密钥从卡上读出来，只能从攻击过程里抓；老 json 是 `[密钥, "A"]` 单把格式，界面读老文件时以 dump 尾块里的两把为准）
+- 导出 / 导入 dump：一个 `.mfd` / `.dump` 文件就够（1024 / 4096 字节原始镜像，mfoc、nfc-mifare-classic 通用）。密钥不另存——读卡时 mfoc / nfckeys 会把解出来的 KeyA/KeyB 回填进扇区尾块，卡信息（UID / ATQA / SAK）本来就在块 0
+- 保存 / 选择 dump 的文件对话框会记住上次用过的目录
 - 打包成 `~/Applications/门禁卡工具.app`，原生 WKWebView 窗口 + 本地 Python 后端
 
 ## 硬件
@@ -44,6 +45,7 @@ bash scripts/install_deps.sh      # brew 装 libnfc + mfcuk，源码编 mfoc 到
 python3 tools/probe.py            # 应输出 PN532 v1.6 (IC 0x32) + 卡的 UID
 python3 app.py                    # 起界面，浏览器自动打开
 bash scripts/build_app.sh         # 或者打包成 .app 双击用
+bash scripts/make_dmg.sh          # 打包成能发给别人的 dmg（见下一节）
 ```
 
 `install_deps.sh` 会做三件事：装 `libnfc`、装 `mfcuk`、从源码编译 `mfoc`
@@ -52,6 +54,47 @@ bash scripts/build_app.sh         # 或者打包成 .app 双击用
 ```bash
 brew install libnfc mfcuk && bash scripts/build_mfoc.sh
 ```
+
+## 打包分发（DMG）
+
+`bash scripts/make_dmg.sh` 生成 `dist/门禁卡工具-<版本>-<架构>.dmg`，拖进「应用程序」就能双击用。
+和 `build_app.sh` 的区别：`build_app.sh` 的 `.app` 只是个壳，跑的是**仓库里**那份 `app.py`，
+换台机器、挪个路径就废了；`make_dmg.sh` 打的是自包含的包：
+
+- `Contents/Resources/app/`：`app.py`、`pn532.py`、`static/index.html`（纯 stdlib，目标机只要有系统 Python 3）
+- `Contents/Resources/bin/`：`mfoc`、`nfckeys`
+- `Contents/Resources/lib/`：`libnfc` + `libusb` 的 dylib，`install_name_tool` 改成
+  `@executable_path/../lib`、`@loader_path`，目标机**不用装 Homebrew / libnfc**
+- 数据（`dumps/`、`tmp/`、`.port`、`.uistate.json`、`server.log`）写在
+  `~/Library/Application Support/门禁卡工具/`，不往 app 包里写——所以直接从 dmg 里跑也行
+
+脚本会自己验一遍再出 dmg：检查包内没有残留的 `/opt/homebrew` 依赖、真的跑一次 `mfoc --help`、
+真起一次后端 ping `/`，任何一项不过就退出。
+
+```bash
+APP_NAME="Card Tool" bash scripts/make_dmg.sh          # 换名字
+APP_VERSION=1.2.0 bash scripts/make_dmg.sh             # 指定版本号
+```
+
+推 `v*` tag 会触发 `.github/workflows/release.yml`：macos-13（Intel）和 macos-14（Apple
+Silicon）各打一个 dmg，自动附到 GitHub Release（`Actions → release → Run workflow` 也可以手动出一版
+只当构建产物，不发版）。
+
+**签名**：默认 ad-hoc 签名（`codesign -s -`），自己用没问题，别人从网上下载后第一次打开会被
+Gatekeeper 拦——右键 →「打开」，或者 `xattr -dr com.apple.quarantine /Applications/门禁卡工具.app`。
+要免警告得有 Apple 开发者证书并公证：
+
+```bash
+CODESIGN_ID="Developer ID Application: 你的名字 (TEAMID)" \
+NOTARY_PROFILE=notary-profile-name bash scripts/make_dmg.sh
+```
+
+**架构**：dmg 里的 `mfoc`/`libnfc` 是打包这台机器的架构（Apple Silicon 出 arm64）。
+要给 Intel Mac 用，就在 Intel Mac（或 `arch -x86_64` + Intel Homebrew）上跑一遍同样的脚本。
+
+**授权**：本仓库是 MIT，但打进去的 `mfoc` 是 GPL-2.0、`libnfc` 是 LGPL-2.1。
+自己用或团队内部发无所谓；公开发这个 dmg 时，按 GPL 附上 mfoc 的源码或获取方式
+（`scripts/build_mfoc.sh` 里就是上游地址）。
 
 ## 进度条和日志怎么分工
 
@@ -72,12 +115,13 @@ mfoc 中段没有细粒度事件，所以**百分比是估算**：后端按同�
 4. 读完后左边列出每个扇区的 Key A / Key B / 状态，点扇区看块内容。
 5. 复制：把 CUID 魔术卡放上去，选一个 dump，点「写入」。写完自动读回逐块比对。
 
-数据放在仓库目录下：`dumps/` 存 dump 和密钥 json，`tmp/` 存临时读卡结果。
+数据放在仓库目录下：`dumps/` 存 dump（一个文件一份），`tmp/` 存临时读卡结果。保存 / 选择 dump 的对话框会记住上次用过的目录。
 
 ## 平台
 
 macOS 14 及以上（Apple Silicon / Intel 都行）。原生 `.app` 外壳用 WKWebView，
-宿主机只需要系统自带的 Python 3 和 Xcode Command Line Tools。
+宿主机只需要系统自带的 Python 3 和 Xcode Command Line Tools（dmg 版把 libnfc、mfoc
+都打进去了，但 Python 3 用的是系统那份——没装命令行工具时启动器会提示并帮你拉起安装）。
 
 ## 兼容性与验证边界
 
@@ -128,7 +172,7 @@ pn532.py            PN532 HSU 帧协议 + MIFARE 读块辅助（纯 stdlib，POS
 static/index.html   单文件前端（深色主题，扇区表 + hex 查看器 + 实时日志）
 NFCWindow.swift     原生 WKWebView 窗口（~90 行，不依赖 Chrome）
 nfcblock.c          libnfc 的 C 辅助（按块读写）
-scripts/            install_deps.sh / build_mfoc.sh / build_app.sh
+scripts/            install_deps.sh / build_mfoc.sh / build_app.sh / make_dmg.sh（打包 dmg）
 tools/              probe.py（链路自检）/ linkcheck.py（串口诊断）/ gen_icon.py
 docs/               接线、驱动、原理、排查
 ```

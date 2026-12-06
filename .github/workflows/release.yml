@@ -1,0 +1,81 @@
+name: release
+
+# 推 v* tag（或手动跑）时，在 Intel / Apple Silicon 两种 runner 上各打一个 dmg，
+# 再统一发到 GitHub Release。手动跑的话只出构建产物（Actions 页里下载），不发版。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-13          # Intel（x86_64）
+            arch: x86_64
+          - os: macos-14          # Apple Silicon（arm64）
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    # Intel runner 可能被 GitHub 下线，挂了也别拦住 arm64 发版
+    continue-on-error: ${{ matrix.arch == 'x86_64' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 编译依赖（libnfc + mfoc + nfckeys）
+        run: |
+          brew install libnfc
+          bash scripts/build_mfoc.sh
+          bash scripts/build_nfckeys.sh
+          echo "mfoc 架构: $(lipo -archs bin/mfoc)"
+
+      - name: 版本号
+        id: ver
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "ver=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "ver=dev-${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 打包 dmg
+        env:
+          APP_VERSION: ${{ steps.ver.outputs.ver }}
+        run: bash scripts/make_dmg.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dmg-${{ matrix.arch }}
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: 附到 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -lh dist
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.dmg --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/*.dmg --repo "$GITHUB_REPOSITORY" \
+              --title "门禁卡工具 $TAG" --generate-notes
+          fi

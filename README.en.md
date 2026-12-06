@@ -16,7 +16,10 @@ driver install.
   (factory keys on the first sectors, vendor keys later)
 - Per-sector Key A / Key B / auth status, plus a hex block viewer
 - Write a dump to a **CUID/FUID magic card** (including block 0 / UID), then read back and diff
-- Keys are parsed out of mfoc's output into a `.json` sidecar — MIFARE never returns them
+- One file per dump: `.mfd` / `.dump` (raw 1024/4096-byte image, works with mfoc and nfc-mifare-classic).
+  No key sidecar — mfoc / nfckeys write the recovered KeyA/KeyB back into the sector trailers, and
+  UID / ATQA / SAK already live in block 0
+- File dialogs remember the folder you picked last time
 - Ships as `~/Applications/<name>.app`: native WKWebView window + local Python backend
 
 ## Hardware
@@ -47,10 +50,59 @@ bash scripts/install_deps.sh      # brew: libnfc + mfcuk, build mfoc into bin/
 python3 tools/probe.py            # expect "PN532 v1.6 (IC 0x32)" + card UID
 python3 app.py                    # opens the UI in your browser
 bash scripts/build_app.sh         # or package it as a double-clickable .app
+bash scripts/make_dmg.sh          # or build a shareable .dmg (see below)
 ```
 
 Manual equivalent: `brew install libnfc mfcuk && bash scripts/build_mfoc.sh`
 (mfoc is not packaged by Homebrew).
+
+## Packaging (DMG)
+
+`bash scripts/make_dmg.sh` produces `dist/<name>-<version>-<arch>.dmg`; drag the app into
+`/Applications` and double-click. Unlike `build_app.sh` (a thin shell that runs `app.py`
+from the checkout, so it breaks when moved), the DMG is self-contained:
+
+- `Contents/Resources/app/` — `app.py`, `pn532.py`, `static/index.html` (stdlib only)
+- `Contents/Resources/bin/` — `mfoc`, `nfckeys`
+- `Contents/Resources/lib/` — `libnfc` and `libusb` dylibs with their install names
+  rewritten to `@executable_path/../lib` / `@loader_path`, so the target Mac needs
+  **no Homebrew and no libnfc**
+- Data (`dumps/`, `tmp/`, `.port`, `.uistate.json`, `server.log`) goes to
+  `~/Library/Application Support/<name>/`, never into the bundle — so it even runs
+  straight from a read-only DMG
+
+Before writing the DMG the script verifies itself: no leftover `/opt/homebrew` paths,
+`mfoc --help` actually runs, and the backend is started once and pinged. Any failure
+aborts the build.
+
+```bash
+APP_NAME="Card Tool" bash scripts/make_dmg.sh          # rename
+APP_VERSION=1.2.0 bash scripts/make_dmg.sh             # set version
+```
+
+Pushing a `v*` tag triggers `.github/workflows/release.yml`: it builds one DMG on
+macos-13 (Intel) and one on macos-14 (Apple Silicon) and attaches both to the GitHub
+Release. `Actions → release → Run workflow` builds the DMGs as artifacts without
+publishing a release.
+
+**Signing**: ad-hoc by default (`codesign -s -`). Fine locally, but a downloaded copy is
+blocked by Gatekeeper on first launch — right-click → Open, or
+`xattr -dr com.apple.quarantine /Applications/<name>.app`. For a clean download you need
+a Developer ID certificate plus notarization:
+
+```bash
+CODESIGN_ID="Developer ID Application: Your Name (TEAMID)" \
+NOTARY_PROFILE=notary-profile-name bash scripts/make_dmg.sh
+```
+
+**Architecture**: `mfoc`/`libnfc` are built for the machine that packages them (Apple
+Silicon → arm64). For Intel Macs, run the same script on an Intel Mac (or with
+`arch -x86_64` and an Intel Homebrew prefix).
+
+**Licensing**: this repo is MIT, but the bundled `mfoc` is GPL-2.0 and `libnfc` is
+LGPL-2.1. Fine for personal or internal use; if you publish the DMG, ship the mfoc
+sources (or a written offer) as the GPL requires — the upstream URL is in
+`scripts/build_mfoc.sh`.
 
 ## Usage
 
@@ -61,12 +113,15 @@ Manual equivalent: `brew install libnfc mfcuk && bash scripts/build_mfoc.sh`
 5. Clone: put a CUID magic card on the coil, select a dump, write. The card is read
    back and diffed block by block afterwards.
 
-Dumps and key sidecars live in `dumps/`, temporary reads in `tmp/`.
+Dumps live in `dumps/` (one file each), temporary reads in `tmp/`. The file dialogs
+reopen in the folder you used last time.
 
 ## Platform
 
 macOS 14+ on Apple Silicon or Intel. The `.app` shell is a native WKWebView window;
-the only host requirement is the system Python 3 plus Xcode Command Line Tools.
+the only host requirement is the system Python 3 plus Xcode Command Line Tools (the DMG
+bundles libnfc/mfoc, but uses the system Python 3 — if the CLT is missing the launcher
+says so and kicks off the installer).
 
 ## Tested configuration and compatibility
 

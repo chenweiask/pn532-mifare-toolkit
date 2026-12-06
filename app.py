@@ -10,10 +10,14 @@ from urllib.parse import urlparse, parse_qs
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pn532
 
-# 仓库目录（可被 NFC_HOME 覆盖）：dumps/ tmp/ bin/ .port 都相对它
-BASE = os.path.abspath(os.environ.get('NFC_HOME') or os.path.dirname(os.path.abspath(__file__)))
+# 代码目录（打包进 .app 后是 Contents/Resources/app）：static/ 和 bin/ 相对它
+CODE = os.path.dirname(os.path.abspath(__file__))
+# 数据目录（可被 NFC_HOME 覆盖）：dumps/ tmp/ .port 都相对它。
+# 直接跑仓库里这份时两者是同一个目录；.app 里 launcher 会把 NFC_HOME 指到
+# ~/Library/Application Support/<名字>，免得往只读的 app 包里写。
+BASE = os.path.abspath(os.environ.get('NFC_HOME') or CODE)
 DUMPS = os.path.join(BASE, 'dumps')
-BIN = os.path.join(BASE, 'bin')
+BIN = os.path.join(CODE, 'bin')
 DEV_OVERRIDE = os.environ.get('NFC_DEVICE')
 HAS_OSASCRIPT = sys.platform == 'darwin'
 
@@ -26,6 +30,8 @@ def get_dev():
         raise RuntimeError('没有找到 USB 串口设备：读卡器没插好，或系统还没枚举出来')
     return d
 os.makedirs(DUMPS, exist_ok=True)
+# 界面的小状态（目前只有 lastdir）：文件对话框下次打开时从上次选的目录开始
+UISTATE = os.path.join(BASE, '.uistate.json')
 
 LOCK = threading.Lock()
 JOB = {'id': 0, 'state': 'idle', 'log': [], 'progress': 0, 'phase': '',
@@ -261,6 +267,67 @@ def resolve(name):
 
 
 
+def _uistate():
+    try:
+        with open(UISTATE) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def remember_dir(path):
+    """记下这次在对话框里选的目录，下次从这里开始。"""
+    d = os.path.dirname(path or '')
+    if not d or not os.path.isdir(d):
+        return
+    st = _uistate()
+    if st.get('lastdir') == d:
+        return
+    st['lastdir'] = d
+    try:
+        with open(UISTATE, 'w') as f:
+            json.dump(st, f)
+    except OSError:
+        pass
+
+
+def dialog_dir():
+    """文件对话框的起始目录：上次选过的目录，没有（或被删掉了）就回 dumps/。"""
+    d = _uistate().get('lastdir')
+    return d if isinstance(d, str) and os.path.isdir(d) else DUMPS
+
+
+def osa_path(p):
+    """路径塞进 AppleScript 的双引号字符串里：转义反斜杠和引号。"""
+    return str(p).replace('\\', '\\\\').replace('"', '\\"')
+
+
+def uid_from_dump(data):
+    """dump 块 0 里的 UID，格式和 pn532 扫描出来的一致（大写、无分隔）。
+
+    4 字节 UID 卡：块 0 前 4 字节就是 UID；
+    7 字节 UID 卡：PN532 报的是 `0x88 + UID0..2 + BCC + UID3..6 + BCC` 共 10 字节，
+    块 0 前 10 字节排布完全相同，直接整段取。
+    """
+    if len(data) < 16:
+        return None
+    if data[0] == 0x88:
+        return data[0:10].hex().upper()
+    return data[0:4].hex().upper()
+
+
+def dump_uid_matches(data, uid):
+    """dump 块 0 里的 UID 是不是这张卡。
+
+    4 字节卡取前 4 字节；7 字节卡 PN532 报的是含 CT/BCC 的 10 字节。
+    两种长度都比一遍——UID 恰好以 0x88 开头的 1K 卡也不会漏。
+    """
+    if len(data) < 16 or not uid:
+        return False
+    want = str(uid).upper()
+    return data[0:4].hex().upper() == want or data[0:10].hex().upper() == want
+
+
 def expected_blocks(sak):
     return 256 if sak == 0x18 else 64
 
@@ -444,10 +511,10 @@ def do_read():
 
     stamp = time.strftime('%Y%m%d-%H%M%S')
     fn = os.path.join(TMP, 'card_%s_%s.mfd' % (card['uid'], stamp))
+    # 只写一个文件：密钥已经在尾块里（mfoc 把解出来的 KeyA/KeyB 回填了），
+    # 不再另存 sidecar json，免得「保存为 dump」出来两个文件。
     with open(fn, 'wb') as f:
         f.write(dump)
-    with open(fn + '.json', 'w') as f:
-        json.dump({'card': card, 'keys': {str(s): v for s, v in keys.items()}}, f)
     STATE['last_dump'] = fn
     log('数据已就绪（要留存点「保存为 dump…」）')
     return {'file': os.path.basename(fn), 'path': fn, 'card': card, 'dump': dump.hex(),
@@ -715,11 +782,9 @@ def do_read_keys(params):
 
     stamp = time.strftime('%Y%m%d-%H%M%S')
     fn = os.path.join(TMP, 'card_%s_%s.mfd' % (card['uid'], stamp))
+    # 同上：nfckeys 已经把用过的密钥回填进尾块，一个 .mfd 就够了
     with open(fn, 'wb') as f:
         f.write(dump)
-    with open(fn + '.json', 'w') as f:
-        json.dump({'card': card, 'mode': 'keys',
-                   'keys': {str(s): v for s, v in keys.items()}}, f)
     STATE['last_dump'] = fn
     for junk in (spec, out):
         try:
@@ -805,7 +870,7 @@ def collect_write_keys(card, data, params):
         if any(kb):
             add(s, 'B', kb.hex().upper())
 
-    # 目标卡之前读出来的（sidecar，UID 要对得上）+ 常见默认密钥（含出厂密钥）
+    # 目标卡之前读出来的（同 UID 的 dump 尾块里）+ 常见默认密钥（含出厂密钥）
     for s, lst in collect_format_keys(card, {}).items():
         for kt, k in lst:
             add(s, kt, k)
@@ -1142,26 +1207,44 @@ def collect_format_keys(card, params):
         except RuntimeError as e:
             log('「已知密钥」里的内容用不上：%s' % str(e).split('\n')[0])
 
-    # 2) 这张卡之前读出来的密钥（dump 旁边的 sidecar，UID 要对得上）
+    # 2) 这张卡之前读出来的密钥。dump 的尾块里就带着（读卡时 mfoc/nfckeys 回填过），
+    #    所以直接按 UID 找同卡的 dump，从尾块取密钥——不再依赖 sidecar json。
+    seen = set()
     for d in (TMP, DUMPS):
         try:
             names = sorted(os.listdir(d), reverse=True)
         except OSError:
             continue
         for fn in names:
-            if not fn.endswith('.mfd.json'):
-                continue
-            try:
-                with open(os.path.join(d, fn)) as f:
-                    meta = json.load(f)
-            except Exception:
-                continue
-            if (meta.get('card') or {}).get('uid') != card['uid']:
-                continue
-            for s, v in norm_keys(meta.get('keys')).items():
-                if str(s).isdigit():
+            fp = os.path.join(d, fn)
+            low = fn.lower()
+            if low.endswith(('.mfd', '.dump')):
+                if fp in seen:
+                    continue
+                seen.add(fp)
+                try:
+                    with open(fp, 'rb') as f:
+                        raw = f.read()
+                except OSError:
+                    continue
+                if not dump_uid_matches(raw, card['uid']):
+                    continue
+                for s, v in sector_keys(raw).items():
                     add(int(s), 'A', v['a'])
                     add(int(s), 'B', v['b'])
+            elif low.endswith('.mfd.json'):
+                # 老版本留下的 sidecar：还认，只是不再新生成
+                try:
+                    with open(fp) as f:
+                        meta = json.load(f)
+                except Exception:
+                    continue
+                if (meta.get('card') or {}).get('uid') != card['uid']:
+                    continue
+                for s, v in norm_keys(meta.get('keys')).items():
+                    if str(s).isdigit():
+                        add(int(s), 'A', v['a'])
+                        add(int(s), 'B', v['b'])
 
     # 3) 常见默认密钥表，A/B 都试
     for s in valid:
@@ -1347,7 +1430,7 @@ class Handler(BaseHTTPRequestHandler):
         p = u.path
         try:
             if p in ('/', '/index.html'):
-                html = open(os.path.join(BASE, 'static', 'index.html'), 'rb').read()
+                html = open(os.path.join(CODE, 'static', 'index.html'), 'rb').read()
                 return self._send(200, html, 'text/html; charset=utf-8')
             if p == '/api/ping':
                 return self._send(200, {'ok': True, 'pid': os.getpid()})
@@ -1382,17 +1465,24 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     return self._send(404, {'error': 'not found'})
                 data = open(fp, 'rb').read()
-                # 尾块优先（现有 dump 里两把钥匙都在，老 sidecar 只记了一把，
-                # 而且那把的类型当年被写死成 'A'），sidecar 只用来补尾块为空的位置。
+                # 尾块就是权威密钥表（读卡时 mfoc/nfckeys 把解出来的 KeyA/KeyB 都回填了），
+                # UID/SAK/ATQA 又都在块 0 里——单个 .mfd/.dump 自己就够了。
                 keys = sector_keys(data)
-                side = fp + '.json'
                 card = None
+                if len(data) >= 16:
+                    seven = data[0] == 0x88
+                    card = {'uid': uid_from_dump(data),
+                            'sak': data[10] if seven else data[5],
+                            'atqa': (data[11:13] if seven else data[6:8]).hex().upper()}
+                side = fp + '.json'
                 if os.path.exists(side):
+                    # 老版本留下的 sidecar：仍然读（补块 0 里没有的信息、尾块为空的密钥），
+                    # 只是不再新生成
                     try:
                         meta = json.load(open(side))
                     except Exception:
                         meta = {}
-                    card = meta.get('card')
+                    card = dict(card or {}, **(meta.get('card') or {}))
                     for s, v in norm_keys(meta.get('keys')).items():
                         if not s.isdigit():
                             continue
@@ -1429,7 +1519,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, {'ok': False, 'error': str(e)})
                 default = os.path.basename(src)
                 r = subprocess.run(['osascript', '-e',
-                                    'POSIX path of (choose file name with prompt "另存为 dump 文件" default name "%s" default location (POSIX file "%s"))' % (default, DUMPS)],
+                                    'POSIX path of (choose file name with prompt "另存为 dump 文件" '
+                                    'default name "%s" default location (POSIX file "%s"))'
+                                    % (osa_path(default), osa_path(dialog_dir()))],
                                    capture_output=True, text=True)
                 if r.returncode != 0:
                     return self._send(200, {'ok': False})
@@ -1438,9 +1530,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, {'ok': False})
                 if not dst.lower().endswith(('.mfd', '.dump')):
                     dst += '.mfd'
+                # 只拷 dump 本身：密钥在尾块里，不再跟着复制 sidecar json
                 shutil.copy(src, dst)
-                if os.path.exists(src + '.json'):
-                    shutil.copy(src + '.json', dst + '.json')
+                remember_dir(dst)
                 log('已另存为 %s' % dst)
                 return self._send(200, {'ok': True, 'path': dst})
             if p == '/api/scan':
@@ -1469,13 +1561,14 @@ class Handler(BaseHTTPRequestHandler):
                 r = subprocess.run(['osascript', '-e',
                                     'POSIX path of (choose file with prompt "选择要写入的 dump 文件" '
                                     'of type {"mfd", "bin", "dat"} default location POSIX file "%s")'
-                                    % DUMPS.replace('"', '\\"')],
+                                    % osa_path(dialog_dir())],
                                    capture_output=True, text=True)
                 if r.returncode != 0:
                     return self._send(200, {'cancelled': True})
                 path = r.stdout.strip()
                 if not os.path.exists(path):
                     return self._send(200, {'error': '文件不存在：' + path})
+                remember_dir(path)
                 sz = os.path.getsize(path)
                 if sz not in (320, 1024, 4096):
                     return self._send(200, {'error': 'dump 大小 %d 字节，不是 MIFARE Classic 的完整镜像'
@@ -1483,13 +1576,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {'path': path, 'size': sz})
             if p == '/api/import':
                 r = subprocess.run(['osascript', '-e',
-                                    'POSIX path of (choose file with prompt "选择 dump 文件")'],
+                                    'POSIX path of (choose file with prompt "选择 dump 文件" '
+                                    'default location POSIX file "%s")' % osa_path(dialog_dir())],
                                    capture_output=True, text=True)
                 if r.returncode != 0:
                     return self._send(200, {'ok': False})
                 src = r.stdout.strip()
                 dst = os.path.join(DUMPS, os.path.basename(src))
                 shutil.copy(src, dst)
+                remember_dir(src)
                 return self._send(200, {'ok': True, 'name': os.path.basename(dst)})
             if p == '/api/quit':
                 threading.Timer(0.3, lambda: os._exit(0)).start()

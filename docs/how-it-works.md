@@ -74,17 +74,19 @@ MIFARE Classic 的 Crypto1 认证有已知的嵌套（nested）攻击。mfoc 的
 - 有些卡 `SAK = 0x08` 但所有密钥都拒绝：那是 MIFARE Plus SL2/SL3 或 CPU 卡模拟，
   mfoc/mfcuk 都攻不进，直接告诉用户「不行」，不要磨。
 
-## 4. 密钥不在 dump 里
+## 4. 密钥不在卡上，但在 dump 里
 
 MIFARE 读扇区尾块（sector trailer）时，Key A 位置永远返回全 0，Key B 位置也常常是 0。
-所以**dump 文件里没有真密钥**，必须从 mfoc 的 stdout 解析：
+所以**直接从卡上读是拿不到真密钥的**，必须从 mfoc 的 stdout 解析：
 
 ```
 Block 12, type B, key A0A1A2A3A4A5
        ^^^^^^^ 记下 type，A 还是 B
 ```
 
-本工具把这张密钥表存成 dump 旁边的 `.json`，读卡/写卡都靠它。
+解出来的密钥会被读卡工具（mfoc、本工具的 `nfckeys`）**回填进 dump 的扇区尾块**，所以一份完整的
+`.mfd` / `.dump` 本身就是自带密钥表的原始镜像：写卡时不用另配密钥文件，旁边也不用再放 `.json`。
+（早期版本存过 `<dump>.json` sidecar，现在只写一个文件；老 sidecar 仍然能读。）
 
 两条由此派生的规矩：
 

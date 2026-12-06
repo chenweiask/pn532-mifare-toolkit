@@ -88,20 +88,26 @@ jobs:
 
           改动见提交记录：https://github.com/$REPO/commits/$TAG"
 
-          # 按 tag 找 release（列表里带 draft：tag 被删过时 release 会退化成 draft）
-          rel_id() {
-            gh api "repos/$REPO/releases?per_page=100" \
-              --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -1
-          }
+          # 直接按 tag 查 release（比翻列表可靠：列表接口 + head 会被 SIGPIPE 掐掉）
+          rel_id() { gh api "repos/$REPO/releases/tags/$TAG" --jq .id 2>/dev/null || true; }
 
-          ID="$(rel_id || true)"
+          ID="$(rel_id)"
+          LAST=""
           if [ -z "$ID" ]; then
-            # 没有就新建（失败也继续往下查，可能是刚好被别人建了）
-            gh release create "$TAG" --repo "$REPO" \
-              --title "门禁卡工具 $TAG" --notes "$NOTES" 2>&1 | tee -a "$SUM" || true
-            ID="$(rel_id || true)"
+            # 没有就 POST 建一个：返回体里直接带 id，省掉「建完再查列表」那一步
+            if OUT="$(gh api -X POST "repos/$REPO/releases" \
+                        -f tag_name="$TAG" -f name="门禁卡工具 $TAG" \
+                        -f body="$NOTES" -F draft=false 2>&1)"; then
+              ID="$(printf '%s' "$OUT" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+            else
+              LAST="$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-300)"
+              note "### POST /releases 失败"; note '```'; printf '%s\n' "$OUT" >> "$SUM"; note '```'
+            fi
+            if [ -z "$ID" ]; then   # 已存在（422 already_exists）就再查几次
+              for i in 1 2 3; do ID="$(rel_id)"; [ -n "$ID" ] && break; sleep 3; done
+            fi
           fi
-          [ -n "$ID" ] || die "找不到也建不出 $TAG 的 release"
+          [ -n "$ID" ] || die "建不出 $TAG 的 release：${LAST:-见 summary}"
           note "release id: $ID"
 
           # draft 状态发不出去，先发布；附言每次都刷新
@@ -125,4 +131,7 @@ jobs:
           fi
           printf '%s\n' "$OUT" | tee -a "$SUM"
 
-          gh release view "$TAG" --repo "$REPO" --json tagName,assets 2>&1 | tee -a "$SUM" || true
+          # 最后确认资产真的挂上去了（这一步失败就说明前面「成功」是假象）
+          ASSETS="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' 2>&1 || true)"
+          note "### 资产"; printf '%s\n' "$ASSETS" | tee -a "$SUM"
+          printf '%s\n' "$ASSETS" | grep -q '\.dmg$' || die "release 里没有 dmg 资产：$ASSETS"

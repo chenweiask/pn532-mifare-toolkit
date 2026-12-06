@@ -1,7 +1,7 @@
 name: release
 
-# 推 v* tag（或手动跑）时，在 Intel / Apple Silicon 两种 runner 上各打一个 dmg，
-# 再统一发到 GitHub Release。手动跑的话只出构建产物（Actions 页里下载），不发版。
+# 推 v* tag 时自动打一个自包含 dmg，附到 GitHub Release；
+# 手动跑（Actions → release → Run workflow）只出构建产物，不发版。
 on:
   push:
     tags: ['v*']
@@ -16,17 +16,9 @@ concurrency:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-13          # Intel（x86_64）
-            arch: x86_64
-          - os: macos-14          # Apple Silicon（arm64）
-            arch: arm64
-    runs-on: ${{ matrix.os }}
-    # Intel runner 可能被 GitHub 下线，挂了也别拦住 arm64 发版
-    continue-on-error: ${{ matrix.arch == 'x86_64' }}
+    # macos-latest = Apple Silicon（arm64）。要 Intel 版就再加一个 macos-13 的 job，
+    # 或者干脆在 Intel 机器上跑 APP_VERSION=x.y.z bash scripts/make_dmg.sh。
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -53,7 +45,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: dmg-${{ matrix.arch }}
+          name: dmg
           path: dist/*.dmg
           if-no-files-found: error
 
@@ -64,8 +56,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: dmg
           path: dist
-          merge-multiple: true
 
       - name: 附到 Release
         env:

@@ -76,9 +76,9 @@ APP_NAME="Card Tool" bash scripts/make_dmg.sh          # 换名字
 APP_VERSION=1.2.0 bash scripts/make_dmg.sh             # 指定版本号
 ```
 
-推 `v*` tag 会触发 `.github/workflows/release.yml`：macos-13（Intel）和 macos-14（Apple
-Silicon）各打一个 dmg，自动附到 GitHub Release（`Actions → release → Run workflow` 也可以手动出一版
-只当构建产物，不发版）。
+推 `v*` tag 会触发 `.github/workflows/release.yml`：在 macos-latest（Apple Silicon）上打一个
+dmg，自动附到 GitHub Release；`Actions → release → Run workflow` 也能手动出一版，只当构建产物
+不发版。Intel 机器上直接跑 `bash scripts/make_dmg.sh` 就是 x86_64 版本。
 
 **签名**：默认 ad-hoc 签名（`codesign -s -`），自己用没问题，别人从网上下载后第一次打开会被
 Gatekeeper 拦——右键 →「打开」，或者 `xattr -dr com.apple.quarantine /Applications/门禁卡工具.app`。

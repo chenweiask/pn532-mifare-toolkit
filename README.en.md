@@ -81,9 +81,9 @@ APP_VERSION=1.2.0 bash scripts/make_dmg.sh             # set version
 ```
 
 Pushing a `v*` tag triggers `.github/workflows/release.yml`: it builds one DMG on
-macos-13 (Intel) and one on macos-14 (Apple Silicon) and attaches both to the GitHub
-Release. `Actions → release → Run workflow` builds the DMGs as artifacts without
-publishing a release.
+macos-latest (Apple Silicon) and attaches it to the GitHub Release. `Actions → release →
+Run workflow` builds the DMG as an artifact without publishing a release. On an Intel Mac,
+`bash scripts/make_dmg.sh` already produces an x86_64 build.
 
 **Signing**: ad-hoc by default (`codesign -s -`). Fine locally, but a downloaded copy is
 blocked by Gatekeeper on first launch — right-click → Open, or

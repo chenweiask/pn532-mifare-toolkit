@@ -231,6 +231,28 @@ if NFC_SELFTEST=1 NFC_HOME="$TESTDATA" NFC_PORT=8899 "$MACOS/launcher" > "$TESTD
 else
   echo "  [!!] 启动自检失败"; cat "$TESTDATA/out"; bad=1
 fi
+
+# 后端是不是真的找到了包内的 mfoc / nfckeys？.app 里 app.py 在 Resources/app、
+# 二进制在 Resources/bin，路径算错时读卡会报「mfoc 未找到」——只 ping / 查不出来。
+TOOLS="$(NFC_HOME="$TESTDATA" /usr/bin/python3 - "$RES/app" <<'PY'
+import importlib.util, os, sys
+d = sys.argv[1]
+sys.path.insert(0, d)
+spec = importlib.util.spec_from_file_location('appmod', os.path.join(d, 'app.py'))
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+print('MFOC=' + (m.MFOC or '-'))
+print('NFCKEYS=' + (m.NFCKEYS or '-'))
+PY
+)" || TOOLS=""
+MF="$(printf '%s\n' "$TOOLS" | sed -n 's/^MFOC=//p')"
+NK="$(printf '%s\n' "$TOOLS" | sed -n 's/^NFCKEYS=//p')"
+if [ "$MF" = "$RES/bin/mfoc" ] && [ "$NK" = "$RES/bin/nfckeys" ]; then
+  echo "  后端能定位包内 mfoc / nfckeys ✔"
+else
+  echo "  [!!] 后端没定位到包内工具（MFOC=$MF NFCKEYS=$NK），读卡会报「mfoc 未找到」"
+  bad=1
+fi
 rm -rf "$TESTDATA"
 if [ "$bad" != 0 ]; then echo "打包有问题，不出 DMG"; exit 1; fi
 

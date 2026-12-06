@@ -64,8 +64,14 @@ jobs:
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
-          set -euo pipefail
+          # 故意不用 -e：每一步自己判断，失败时把命令输出写进 job summary。
+          # summary 在 Actions 页面不用登录就能看，方便事后排查（日志要登录才能看）。
+          set -uo pipefail
+          SUM="$GITHUB_STEP_SUMMARY"
+          note() { printf '%s\n' "$*" >> "$SUM"; }
+          die() { echo "::error::$1"; note "## ❌ $1"; exit 1; }
           ls -lh dist
+          note "## dist 内容"; note '```'; ls -l dist >> "$SUM" 2>&1 || true; note '```'
 
           NOTES="自包含的 macOS 版（Apple Silicon），内置 mfoc / nfckeys / libnfc，目标机不用装 Homebrew。
           下载 dmg，把「门禁卡工具.app」拖进「应用程序」就能用。
@@ -90,20 +96,33 @@ jobs:
 
           ID="$(rel_id || true)"
           if [ -z "$ID" ]; then
-            # 没有就新建
+            # 没有就新建（失败也继续往下查，可能是刚好被别人建了）
             gh release create "$TAG" --repo "$REPO" \
-              --title "门禁卡工具 $TAG" --notes "$NOTES" || echo "create 没成功，再查一次"
+              --title "门禁卡工具 $TAG" --notes "$NOTES" 2>&1 | tee -a "$SUM" || true
             ID="$(rel_id || true)"
           fi
-          [ -n "$ID" ] || { echo "找不到也建不出 $TAG 的 release"; exit 1; }
+          [ -n "$ID" ] || die "找不到也建不出 $TAG 的 release"
+          note "release id: $ID"
 
           # draft 状态发不出去，先发布；附言每次都刷新
-          gh api -X PATCH "repos/$REPO/releases/$ID" -F draft=false -f body="$NOTES" >/dev/null
+          if ! OUT="$(gh api -X PATCH "repos/$REPO/releases/$ID" -F draft=false -f body="$NOTES" 2>&1)"; then
+            note "### 刷新附言失败"; note '```'; printf '%s\n' "$OUT" >> "$SUM"; note '```'
+            die "刷新 Release 附言失败"
+          fi
 
           # 重跑同一个 tag 时先删旧 dmg，别留历史资产
           for aid in $(gh api "repos/$REPO/releases/$ID/assets" \
                          --jq '.[] | select(.name | endswith(".dmg")) | .id'); do
-            gh api -X DELETE "repos/$REPO/releases/assets/$aid"
+            gh api -X DELETE "repos/$REPO/releases/assets/$aid" >/dev/null || die "删旧资产 $aid 失败"
           done
 
-          gh release upload "$TAG" dist/*.dmg --repo "$REPO" --clobber
+          # 资产得真在：download-artifact 没把 dmg 下下来时，这里要立刻炸出来
+          ls dist/*.dmg >/dev/null 2>&1 || die "dist 里没有 dmg（构建产物没下载下来）"
+
+          if ! OUT="$(gh release upload "$TAG" dist/*.dmg --repo "$REPO" --clobber 2>&1)"; then
+            note "### 上传 dmg 失败"; note '```'; printf '%s\n' "$OUT" >> "$SUM"; note '```'
+            die "上传 dmg 失败"
+          fi
+          printf '%s\n' "$OUT" | tee -a "$SUM"
+
+          gh release view "$TAG" --repo "$REPO" --json tagName,assets 2>&1 | tee -a "$SUM" || true

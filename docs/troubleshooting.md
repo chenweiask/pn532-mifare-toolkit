@@ -71,6 +71,7 @@
 | 症状 | 原因 / 处理 |
 |---|---|
 | 双击 .app 没反应 | 换过二进制后 ad-hoc 签名失效：`codesign --force --deep --sign - <app>`，或重新跑 `scripts/build_app.sh` |
+| App 里点「读取」报「mfoc 未找到」 | **v1.0.1 及更早的 dmg 有这个问题**：`app.py` 只认 `app.py/bin`，而包里二进制在 `Contents/Resources/bin`，于是 `MFOC` 为空（源码跑不会有这现象）。升级到 v1.0.2+；`make_dmg.sh` 现在会在打包时直接验这条路径 |
 | 窗口不能拖动 | 标题栏隐藏后没有可拖区域。本仓库的 `NFCWindow.swift` 已开 `isMovableByWindowBackground` |
 | 点按钮没反应 | 检查后端 `GET /api/job` 是否 `id 0, state idle`（说明请求没发出去，是前端问题）；WKWebView 默认不支持 `alert/confirm`，本仓库已在 AppDelegate 里实现 |
 | 关窗后端口还被占 | 关窗会 POST `/api/quit` 退出后端；如果残留，`ps -eo pid,command \| grep "[a]pp.py"` 后按 PID kill |

@@ -10,14 +10,18 @@ from urllib.parse import urlparse, parse_qs
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pn532
 
-# 代码目录（打包进 .app 后是 Contents/Resources/app）：static/ 和 bin/ 相对它
+# 代码目录：仓库里是仓库根目录，打包进 .app 后是 Contents/Resources/app
 CODE = os.path.dirname(os.path.abspath(__file__))
 # 数据目录（可被 NFC_HOME 覆盖）：dumps/ tmp/ .port 都相对它。
 # 直接跑仓库里这份时两者是同一个目录；.app 里 launcher 会把 NFC_HOME 指到
 # ~/Library/Application Support/<名字>，免得往只读的 app 包里写。
 BASE = os.path.abspath(os.environ.get('NFC_HOME') or CODE)
 DUMPS = os.path.join(BASE, 'dumps')
-BIN = os.path.join(CODE, 'bin')
+# bin/ 的位置有两种：仓库里和 app.py 同级，.app 里在代码目录的上一层
+# （Resources/app/app.py → Resources/bin）。只认前者的话，dmg 里读卡会报「mfoc 未找到」。
+BIN = next((d for d in (os.path.join(CODE, 'bin'),
+                        os.path.join(os.path.dirname(CODE), 'bin'))
+            if os.path.isdir(d)), os.path.join(CODE, 'bin'))
 DEV_OVERRIDE = os.environ.get('NFC_DEVICE')
 HAS_OSASCRIPT = sys.platform == 'darwin'
 

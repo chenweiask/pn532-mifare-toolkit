@@ -10,10 +10,6 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   build:
     # macos-latest = Apple Silicon（arm64）。要 Intel 版就再加一个 macos-13 的 job，

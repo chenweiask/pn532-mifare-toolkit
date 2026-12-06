@@ -15,7 +15,7 @@
 - 界面里逐扇区列出 **Key A 和 Key B 两把密钥**（mfoc 每个扇区先攻 A 再攻 B，都拿到就都填上），点一下复制，另有「复制密钥表」导出整张卡的扇区→A/B 对照
 - 十六进制查看器看块内容
 - 把 dump 写到 **CUID/FUID 魔术卡**（连 block 0 的 UID 一起写），写完自动读回比对
-- 导出 / 导入 dump：一个 `.mfd` / `.dump` 文件就够（1024 / 4096 字节原始镜像，mfoc、nfc-mifare-classic 通用）。密钥不另存——读卡时 mfoc / nfckeys 会把解出来的 KeyA/KeyB 回填进扇区尾块，卡信息（UID / ATQA / SAK）本来就在块 0
+- 导出 dump（「保存为 dump…」）/ 从 dump 文件写卡：一个 `.mfd` / `.dump` 文件就够（1024 / 4096 字节原始镜像，mfoc、nfc-mifare-classic 通用）。密钥不另存——读卡时 mfoc / nfckeys 会把解出来的 KeyA/KeyB 回填进扇区尾块，卡信息（UID / ATQA / SAK）本来就在块 0
 - 保存 / 选择 dump 的文件对话框会记住上次用过的目录
 - 打包成 `~/Applications/门禁卡工具.app`，原生 WKWebView 窗口 + 本地 Python 后端
 
@@ -178,7 +178,7 @@ static/index.html   单文件前端（深色主题，扇区表 + hex 查看器 +
 NFCWindow.swift     原生 WKWebView 窗口（~90 行，不依赖 Chrome）
 nfcblock.c          libnfc 的 C 辅助（按块读写）
 scripts/            install_deps.sh / build_mfoc.sh / build_app.sh / make_dmg.sh（打包 dmg）
-tools/              probe.py（链路自检）/ linkcheck.py（串口诊断）/ gen_icon.py
+tools/              probe.py（链路自检）/ linkcheck.py（串口诊断）/ gen_icon.py / screenshot.py（重生成 README 截图）
 docs/               接线、驱动、原理、排查
 ```
 

@@ -243,6 +243,34 @@ STAGE="$OUT/dmgroot"
 rm -rf "$STAGE"; mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
+
+# 卷里放一份「怎么打开」说明：macOS 15 起 Gatekeeper 的弹窗只有「完成 / 移到废纸篓」，
+# 不写清楚的话对方会以为安装包坏了
+cat > "$STAGE/首次打开说明.txt" <<EOF
+$APP_NAME $VER —— 第一次打开请看这里
+
+把「${APP_NAME}.app」拖进「应用程序」，然后双击。macOS 第一次会拦住它，弹窗写着
+「Apple 无法验证“${APP_NAME}”是否包含可能危害 Mac 安全或泄漏隐私的软件」，
+并且只有「完成」和「移到废纸篓」两个按钮。
+
+这不是中毒，也不是包坏了：这个 App 是 ad-hoc 签名，没有 Apple 开发者证书、没做公证。
+macOS 15（Sequoia）起「右键 → 打开」的绕过方式已被取消，所以请这样做（做一次就够）：
+
+  方法一
+    1. 点「完成」（不要点「移到废纸篓」）
+    2. 打开「系统设置」→「隐私与安全性」，滚到最下面「安全性」一段
+    3. 那里写着「“${APP_NAME}” 已被阻止…」，点「仍要打开」，输指纹或密码
+    4. 再双击 App，弹窗里点「打开」。以后不会再问。
+
+  方法二（终端一条命令，效果一样）
+    xattr -dr com.apple.quarantine "/Applications/${APP_NAME}.app"
+
+  方法三
+    用 curl 重新下载 dmg（浏览器会给下载的文件打上隔离标记，curl 不会），装完直接双击。
+
+数据都存在 ~/Library/Application Support/${APP_NAME}/（dumps、日志 server.log 都在里面）。
+卸载：把 App 拖到废纸篓，再删掉上面那个目录。
+EOF
 rm -f "$DMG"
 hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -fs HFS+ -format UDZO -quiet -ov "$DMG"
 rm -rf "$STAGE"
@@ -258,9 +286,10 @@ echo
 echo "✔ $DMG ($(du -h "$DMG" | cut -f1))"
 if [ "$SIGN" = "-" ]; then
   cat <<'TIP'
-注意：这里只是 ad-hoc 签名，从网上下载后首次打开会被 Gatekeeper 拦。
-给对方的话让他右键 →「打开」，或者：
+注意：这里只是 ad-hoc 签名，从网上下载后首次打开会被 Gatekeeper 拦，弹窗只有「完成 / 移到废纸篓」
+（macOS 15 起「右键 → 打开」已失效）。dmg 里已经附了「首次打开说明.txt」，也可以直接告诉对方：
   xattr -dr com.apple.quarantine /Applications/门禁卡工具.app
+或者让对方用 curl 下载 dmg（浏览器下载才带隔离标记）。
 要彻底免警告，得用 Apple 开发者证书签（CODESIGN_ID=...）并公证（NOTARY_PROFILE=...）。
 TIP
 fi

@@ -85,9 +85,26 @@ Release 里的资产是 ASCII 名（GitHub 会把中文吃掉）：`pn532-mifare
 dmg，自动附到 GitHub Release；`Actions → release → Run workflow` 也能手动出一版，只当构建产物
 不发版。Intel 机器上直接跑 `bash scripts/make_dmg.sh` 就是 x86_64 版本。
 
-**签名**：默认 ad-hoc 签名（`codesign -s -`），自己用没问题，别人从网上下载后第一次打开会被
-Gatekeeper 拦——右键 →「打开」，或者 `xattr -dr com.apple.quarantine /Applications/门禁卡工具.app`。
-要免警告得有 Apple 开发者证书并公证：
+**签名**：默认 ad-hoc 签名（`codesign -s -`），自己打包自己用没问题；别人从网上下载的 dmg，
+第一次打开会被 Gatekeeper 挡下，弹「Apple 无法验证…」并且**只有「完成」和「移到废纸篓」**。
+这是没做公证的正常现象，不是中毒。macOS 15 起「右键 → 打开」这条老路已经取消，得走系统设置：
+
+1. 点「完成」（千万别点「移到废纸篓」）
+2. 「系统设置」→「隐私与安全性」，滚到最下面「安全性」
+3. 那里写着「"门禁卡工具" 已被阻止…」，点「仍要打开」，输指纹 / 密码
+4. 再双击 App，弹窗里点「打开」，之后就不再问了
+
+不想点这些就直接抹掉隔离标记（等价效果）：
+
+```bash
+xattr -dr com.apple.quarantine /Applications/门禁卡工具.app
+```
+
+或者干脆别用浏览器下：**浏览器**会给下载的文件打上 `com.apple.quarantine`，`curl` 不会——
+`curl -LO <release 里 dmg 的直链>`，挂载后拖进「应用程序」，双击即开，一次都不弹。
+（打出来的 dmg 里也附了一份「首次打开说明.txt」。）
+
+要彻底免警告得有 Apple 开发者证书（付费）并公证：
 
 ```bash
 CODESIGN_ID="Developer ID Application: 你的名字 (TEAMID)" \

@@ -68,10 +68,17 @@ jobs:
           ls -lh dist
 
           NOTES="自包含的 macOS 版（Apple Silicon），内置 mfoc / nfckeys / libnfc，目标机不用装 Homebrew。
-          下载 dmg，拖进「应用程序」就能双击用。
+          下载 dmg，把「门禁卡工具.app」拖进「应用程序」就能用。
 
-          这是 ad-hoc 签名，第一次打开会被 Gatekeeper 拦：右键 →「打开」，或者
+          ⚠️ 第一次打开会被 macOS 拦住（弹「Apple 无法验证…」，只有「完成 / 移到废纸篓」）。
+          这是没做公证导致的，不是中毒，也不是包坏了：本仓库只有 ad-hoc 签名。macOS 15 起
+          「右键 → 打开」已经失效，请这样放行（做一次即可）：
+            1. 点「完成」→ 系统设置 →「隐私与安全性」→ 滚到最下面「安全性」→「仍要打开」→ 指纹
+            2. 再双击 App，弹窗里点「打开」
+          终端等价命令：
             xattr -dr com.apple.quarantine /Applications/门禁卡工具.app
+          或者用 curl 下载 dmg（浏览器下载才带隔离标记，curl 不带），装完双击即开。
+          更多见 docs/troubleshooting.md 第七节；dmg 里也附了「首次打开说明.txt」。
 
           改动见提交记录：https://github.com/$REPO/commits/$TAG"
 

@@ -76,3 +76,31 @@
 | 关窗后端口还被占 | 关窗会 POST `/api/quit` 退出后端；如果残留，`ps -eo pid,command \| grep "[a]pp.py"` 后按 PID kill |
 | 界面一直「设备未连接」 | 先跑 `tools/probe.py` 确认硬件，再看 App 里选的串口（`NFC_DEVICE`） |
 | 端口冲突 | 删掉 `~/.../pn532-mifare-toolkit/.port` 再启动；端口是动态分配的 |
+
+## 七、首次打开被拦（「Apple 无法验证…」只有「完成 / 移到废纸篓」）
+
+不是中毒，也不是包坏了：dmg 是 ad-hoc 签名（`codesign -s -`），没有 Apple 开发者证书、无法公证，
+macOS 对「从网上下载 + 未公证」的 App 一律拦。**macOS 15（Sequoia）起「右键 → 打开」的绕过方式
+已被取消**，所以弹窗只剩「完成」和「移到废纸篓」两个按钮，很多人以为装不了。
+
+放行（做一次就够，三选一）：
+
+1. 点「完成」不影响什么 → 「系统设置」→「隐私与安全性」→ 滚到最下面「安全性」→ 点「仍要打开」→
+   指纹 / 密码 → 再双击 App → 弹窗点「打开」
+2. 终端一条命令（等价）：
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/门禁卡工具.app
+   ```
+3. 换下载方式：浏览器下载会打上 `com.apple.quarantine`，`curl` 不会——
+   `curl -LO <dmg 直链>`，挂载、拖进「应用程序」，双击即开
+
+| 症状 | 原因 / 处理 |
+|---|---|
+| 弹窗只有「完成 / 移到废纸篓」，没有「打开」 | macOS 15+ 的正常拦截，走上面对 1 / 2 |
+| 提示「已损坏，应移到废纸篓」 | 包内签名被破坏（下载中断、拷贝不完整、被压缩工具改过）。重新下载；或本地重签 `codesign --force --deep --sign - <app>` |
+| 用 `xattr` 后还是打不开 | 确认路径是 `/Applications/门禁卡工具.app`（不是 dmg 里的那份）；`xattr -l <app>` 应看不到 `com.apple.quarantine` |
+| 公司电脑 / MDM 管控 | 企业策略会覆盖个人放行，需要管理员批准，或直接源码跑 `python3 app.py` |
+| 想确认文件没被改过 | `codesign --verify --deep --strict -v <app>` 应输出 `valid on disk`；再和 Release 附言/构建日志里的 `shasum -a 256` 对一下 |
+
+为什么不直接公证：Apple Developer Program 是付费（99 美元/年）账号，本仓库不挂靠任何证书，
+所以 dmg 永远是 ad-hoc 签名。介意的话可以自己 `CODESIGN_ID=... NOTARY_PROFILE=... bash scripts/make_dmg.sh`。

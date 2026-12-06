@@ -90,10 +90,29 @@ macos-latest (Apple Silicon) and attaches it to the GitHub Release. `Actions →
 Run workflow` builds the DMG as an artifact without publishing a release. On an Intel Mac,
 `bash scripts/make_dmg.sh` already produces an x86_64 build.
 
-**Signing**: ad-hoc by default (`codesign -s -`). Fine locally, but a downloaded copy is
-blocked by Gatekeeper on first launch — right-click → Open, or
-`xattr -dr com.apple.quarantine /Applications/<name>.app`. For a clean download you need
-a Developer ID certificate plus notarization:
+**Signing**: ad-hoc by default (`codesign -s -`). Fine on the machine that built it, but a copy
+downloaded from the internet is blocked by Gatekeeper on first launch with the dialog
+"Apple could not verify…" and **only two buttons: "Done" and "Move to Trash"**. That is just a
+missing notarization, not malware. Since macOS 15 there is no "right-click → Open" workaround
+any more, so use System Settings:
+
+1. Click "Done" (never "Move to Trash")
+2. System Settings → Privacy & Security → scroll down to "Security"
+3. It says `"…" was blocked…` → click **Open Anyway**, authenticate
+4. Double-click the app again and confirm "Open" — it won't ask again
+
+Or just drop the quarantine flag (same effect):
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/门禁卡工具.app"
+```
+
+Alternative: don't use a browser to download — browsers tag downloads with
+`com.apple.quarantine`, `curl` does not: `curl -LO <direct dmg url>`, mount, drag to
+Applications, and it opens with no prompt at all. (The DMG also ships a 「首次打开说明.txt」
+with these steps.)
+
+For a completely clean download you need a paid Developer ID certificate plus notarization:
 
 ```bash
 CODESIGN_ID="Developer ID Application: Your Name (TEAMID)" \

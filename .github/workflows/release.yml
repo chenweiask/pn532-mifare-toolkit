@@ -88,8 +88,17 @@ jobs:
 
           改动见提交记录：https://github.com/$REPO/commits/$TAG"
 
-          # 直接按 tag 查 release（比翻列表可靠：列表接口 + head 会被 SIGPIPE 掐掉）
-          rel_id() { gh api "repos/$REPO/releases/tags/$TAG" --jq .id 2>/dev/null || true; }
+          # 直接按 tag 查 release（比翻列表可靠：列表接口 + head 会被 SIGPIPE 掐掉）。
+          # 注意：tag 还没有 release 时 gh 会 404 并把错误 JSON 打到 stdout，
+          # 直接 $(...) 收进来会得到一个「长得像 id 的 JSON」——v1.0.0 第一次自动发布
+          # 就死在这上面（后续 URL 变成 releases/%7B%22message%22…）。所以只认纯数字。
+          rel_id() {
+            local out
+            out="$(gh api "repos/$REPO/releases/tags/$TAG" --jq .id 2>&1 || true)"
+            case "$out" in ''|*[!0-9]*) return 0 ;; esac
+            printf '%s\n' "$out"
+          }
+          only_id() { case "${1:-}" in ''|*[!0-9]*) printf '\n' ;; *) printf '%s\n' "$1" ;; esac; }
 
           ID="$(rel_id)"
           LAST=""
@@ -98,7 +107,7 @@ jobs:
             if OUT="$(gh api -X POST "repos/$REPO/releases" \
                         -f tag_name="$TAG" -f name="门禁卡工具 $TAG" \
                         -f body="$NOTES" -F draft=false 2>&1)"; then
-              ID="$(printf '%s' "$OUT" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+              ID="$(only_id "$(printf '%s' "$OUT" | /usr/bin/python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("id") or "")' 2>/dev/null || true)")"
             else
               LAST="$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-300)"
               note "### POST /releases 失败"; note '```'; printf '%s\n' "$OUT" >> "$SUM"; note '```'

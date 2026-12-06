@@ -2,6 +2,8 @@
 dumps/
 tmp/
 bin/mfoc
+bin/nfckeys
+blank_keys.mfd
 .port
 server.log
 *.mfd

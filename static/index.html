@@ -50,7 +50,7 @@ body.inactive .light:hover{filter:none}
 
 .main{display:flex;flex:1;min-height:0}
 .side{width:272px;border-right:1px solid var(--line);padding:16px;display:flex;flex-direction:column;gap:10px;
-  background:rgba(18,23,34,.55)}
+  background:rgba(18,23,34,.55);overflow:auto}
 .wrow{display:flex;align-items:center;gap:8px}
 .wrow .btn{flex:0 0 50%;margin:0}
 .wrow .chk{padding:0;white-space:nowrap;font-size:11.5px}
@@ -132,6 +132,13 @@ pre.hex .off{color:#55647c}
 .log.closed{height:0;padding-bottom:0;overflow:hidden}
 .tag{color:#3b82f6}
 .hint{color:#5f6d82;font-size:11.5px}
+[hidden]{display:none !important}
+textarea.keys{width:100%;resize:vertical;padding:8px 10px;border-radius:8px;
+  border:1px solid var(--line);background:#0a0e16;color:var(--text);
+  font-family:var(--mono);font-size:11.5px;line-height:1.6}
+textarea.keys:focus{outline:none;border-color:#3a4a66}
+textarea.keys::placeholder{color:#4d5a70}
+.kpanel{display:flex;flex-direction:column;gap:6px}
 </style>
 </head>
 <body>
@@ -163,7 +170,14 @@ pre.hex .off{color:#55647c}
   <div class="main">
     <div class="side">
       <h3>操作</h3>
-      <button class="btn primary" id="btnRead" onclick="doRead()"><span class="ico">⛏</span>读取并破解</button>
+      <div class="wrow">
+        <button class="btn primary" id="btnRead" onclick="doRead()"><span class="ico">⛏</span>读取</button>
+        <label class="chk" title="勾选：用你提供的密钥直接读卡，不破解；不勾：自动破解"><input type="checkbox" id="chkKeys" onchange="syncKeyPanel()"> 已知密钥</label>
+      </div>
+      <div class="kpanel" id="keyPanel" hidden>
+        <textarea class="keys" id="keyInput" rows="17" spellcheck="false" placeholder="一行一个扇区：第 N 行 = 扇区 N&#10;（1K 卡写满 16 行，4K 卡写满 40 行）&#10;FFFFFFFFFFFF&#10;FFFFFFFFFFFF&#10;A0A1A2A3A4A5&#10;&#10;也可以按扇区指定：&#10;0-8: A=FFFFFFFFFFFF&#10;9-15: AB=A0A1A2A3A4A5"></textarea>
+        <div class="hint" style="padding:0 2px">不破解，直接用这些密钥认证读卡。<b>一行一个扇区</b>（第 N 行 = 扇区 N，需写满这张卡的扇区数）；也可以写「0-8: A=密钥」。空行和 # 注释会被忽略。FFFFFFFFFFFF 表示该扇区未加密。</div>
+      </div>
       <button class="btn" id="btnScan" onclick="doScan()"><span class="ico">🔍</span>只扫描卡号</button>
       <div class="wrow">
         <button class="btn danger" id="btnWrite" onclick="doWrite()" disabled><span class="ico">💾</span>写入到卡</button>
@@ -206,6 +220,7 @@ pre.hex .off{color:#55647c}
 
 <script>
 let JOBID = 0, TIMER = null, LAST = null, CURFILE = '', CURCAP = 0, CURPHASE = '';
+let PENDING_WRITE = null;   // 写卡被「卡片调换」拦下时，留着好让用户选强制写入
 
 function win(a){ try { window.webkit.messageHandlers.app.postMessage(a); } catch(e) {} }
 
@@ -279,11 +294,12 @@ function bytes(hex){
   return b;
 }
 
-function renderSectors(hex, keys){
+function renderSectors(hex, keys, failed){
   const box = document.getElementById('sectors');
   const layout = sectorLayout(hex.length/2);
   const b = bytes(hex||'');
   const K = keys || {};
+  const F = failed || [];
   let out = '';
   layout.forEach((sec, idx)=>{
     if(hex && sec.start*16 >= hex.length/2) return;   // 数据不够长就不画多余的扇区
@@ -298,8 +314,13 @@ function renderSectors(hex, keys){
       if(t0 !== '000000000000') ka = t0;
       if(t1 !== '000000000000') kb = t1;
     }
-    const st = (ka && kb) ? ['ok', 'A + B 已破解']
-             : ka ? ['ok', '仅 KeyA'] : kb ? ['ok', '仅 KeyB'] : ['no', '未破解'];
+    // 已知密钥全是出厂值 = 这个扇区根本没加密（用户提供的密钥就是 FFFFFFFFFFFF 时即此情况）
+    const known = [ka, kb].filter(Boolean);
+    const unenc = known.length > 0 && known.every(k => k === 'FFFFFFFFFFFF');
+    const st = unenc ? ['ok', '未加密']
+             : (ka && kb) ? ['ok', 'A + B 已破解']
+             : ka ? ['ok', '仅 KeyA'] : kb ? ['ok', '仅 KeyB']
+             : (F.indexOf(idx) >= 0) ? ['no', '密钥不对'] : ['no', '未破解'];
 
     // 左侧：扇区号 / KeyA / KeyB / 破解状态
     const meta = `<div class="snum">扇区 ${idx}</div>`
@@ -352,14 +373,27 @@ async function copyKey(k){
 }
 
 async function doCopyKeys(){
+  // 只输出密钥，一行一个扇区，按扇区顺序——可以直接粘回「已知密钥」输入框。
+  // 每行取 KeyA，没有 KeyA 就取 KeyB；两把都没有的扇区不出行。
   const K = (LAST && LAST.keys) || {};
-  const idxs = Object.keys(K).sort((a,b)=>a-b);
-  if(!idxs.length){ alert('还没有读到密钥'); return; }
-  let s = '扇区\tKeyA\tKeyB\n';
-  idxs.forEach(i=>{ const v = K[i] || {}; s += `${i}\t${v.a||'-'}\t${v.b||'-'}\n`; });
+  const hex = (LAST && (LAST.dump || LAST.hex)) || '';
+  const layout = sectorLayout(hex.length/2);
+  const lines = [], skipped = [], differ = [];
+  for(let i=0;i<layout.length;i++){
+    const v = K[i] || K[String(i)] || {};
+    const k = v.a || v.b;
+    if(!k){ skipped.push(i); continue; }
+    if(v.a && v.b && v.a !== v.b) differ.push(i);
+    lines.push(k);
+  }
+  if(!lines.length){ alert('还没有读到密钥'); return; }
+  const s = lines.join('\n');
+  let note = '';
+  if(skipped.length) note += `\n\n（扇区 ${skipped.join(', ')} 没有密钥，已跳过）`;
+  if(differ.length) note += `\n（扇区 ${differ.join(', ')} 的 KeyA/KeyB 不同，已取 KeyA）`;
   const ok = await copyText(s);
-  if(ok) alert('密钥表已复制到剪贴板\\n\\n' + s);
-  else alert('复制失败，手工抄一下：\\n\\n' + s);
+  if(ok) alert('密钥已复制到剪贴板（共 ' + lines.length + ' 把）\n\n' + s + note);
+  else alert('复制失败，手工抄一下：\n\n' + s + note);
 }
 
 let JOBT0 = null;
@@ -406,6 +440,14 @@ function poll(){
 function esc(s){ return s.replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
 
 function applyResult(r){
+  // 写卡前检测到卡片被调换：先问用户，不写任何数据
+  if(r.swap_detected){
+    const msg = `⚠️ 检测到卡片被调换\n\n确认写入时读卡器上是：${r.expected_uid}\n现在读卡器上是：${r.actual_uid}\n\n` +
+                `继续写入会把数据写到这张新卡上。\n\n点「确定」强制写入，点「取消」放弃。`;
+    if(confirm(msg)) submitWrite(true);
+    else { setBusy(false); alert('已取消写入，卡上数据未改动。'); }
+    return;
+  }
   // 只有读卡结果才带 dump；写卡/格式化结果里也有 card，不能拿来刷新卡片信息
   const isRead = 'dump' in r;
   if(isRead && r.card){
@@ -417,13 +459,27 @@ function applyResult(r){
     document.getElementById('needRead').hidden = true;
     document.getElementById('writeHint').hidden = false;
     if(r.file) CURFILE = r.file;
-    renderSectors(r.dump||'', r.keys||{});
+    renderSectors(r.dump||'', r.keys||{}, r.failed_sectors||[]);
     setBusy(false);   // 任务结束：写卡按钮此时才该亮
     if(r.need) CURCAP = r.need * 16;
     if(r.blocks !== undefined){
       const el = document.getElementById('iSec');
       el.textContent = r.blocks + '/' + r.need + ' 块';
       el.style.color = r.complete ? 'var(--ok)' : 'var(--warn)';
+    }
+    if(r.mode === 'keys'){
+      const f = r.failed_sectors || [], s = r.skipped_sectors || [], fb = r.failed_blocks || [];
+      const K = r.keys || {};
+      const unenc = Object.keys(K).filter(i => {
+        const v = K[i] || {}, ks = [v.a, v.b].filter(Boolean);
+        return ks.length && ks.every(k => k === 'FFFFFFFFFFFF');
+      });
+      let msg = `用已知密钥读取完成：读到 ${r.blocks}/${r.need} 块。`;
+      if(unenc.length) msg += `\n未加密的扇区（出厂密钥）：${unenc.join(', ')}`;
+      if(f.length) msg += `\n\n这些扇区你给的密钥不对：${f.join(', ')}`;
+      if(s.length) msg += `\n这些扇区没给密钥：${s.join(', ')}`;
+      if(fb.length) msg += `\n认证过了但读不出的块：${fb.join(', ')}`;
+      alert(msg);
     }
   }
   if(r.verify_skipped){
@@ -437,6 +493,8 @@ function applyResult(r){
     } else if(r.verified === false){
       let msg = '写卡成功。\n数据不一致 ✗（有块没写进去，或目标卡密钥被改过）';
       if(r.diff_blocks && r.diff_blocks.length) msg += '\n没写进去的块：' + r.diff_blocks.join(',');
+      if(r.badkey_sectors && r.badkey_sectors.length) msg += '\n密钥没写对的扇区：' + r.badkey_sectors.join(',');
+      if(r.unreadable_blocks && r.unreadable_blocks.length) msg += '\n这些块读不回来、无法确认（不是没写进去）：' + r.unreadable_blocks.join(',');
       if(r.uid_wrote === false) msg += '\nUID 未写入 ✗';
       alert(msg);
     } else {
@@ -445,17 +503,41 @@ function applyResult(r){
   }
   if(r.verify_skipped || 'verified' in r || r.dirty !== undefined) invalidateCard();
   if(r.dirty !== undefined){
-    alert(r.ok ? '制作空白卡完成：数据全为 00、密钥已恢复出厂值 ✓'
-               : '格式化不完整，仍有 ' + r.dirty.length + ' 个块没清掉');
+    if(r.verify_failed){
+      alert('抹除动作已执行，但回读验证没成功：' + (r.verify_error || '未知原因') +
+            '\n\n无法确认卡是否已抹干净，请重新读一次卡核对。');
+    } else if(r.ok){
+      alert('制作空白卡完成：数据全为 00、密钥已恢复出厂值 ✓');
+    } else {
+      let msg = '格式化不完整：';
+      const parts = [];
+      if(r.dirty && r.dirty.length) parts.push(`还有 ${r.dirty.length} 个块没清掉（块 ${r.dirty.join(', ')}）`);
+      if(r.locked_sectors && r.locked_sectors.length) parts.push(`这些扇区密钥没回到出厂值：${r.locked_sectors.join(', ')}`);
+      if(r.noauth_sectors && r.noauth_sectors.length) parts.push(`这些扇区密钥试不出来：${r.noauth_sectors.join(', ')}`);
+      if(r.writefail_sectors && r.writefail_sectors.length) parts.push(`这些扇区认证过了但写不进去（写保护）：${r.writefail_sectors.join(', ')}`);
+      alert(msg + '\n\n' + parts.join('\n'));
+    }
   }
 }
 
 async function doRead(){
+  // 勾了「已知密钥」就走 /api/readkeys（不破解），否则走 /api/read（自动破解）
+  const useKeys = document.getElementById('chkKeys').checked;
+  const txt = document.getElementById('keyInput').value;
+  if(useKeys && !txt.trim()){ alert('勾了「已知密钥」但还没填密钥'); return; }
   setBusy(true);
   beginUI();
-  const r = await api('/api/read', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  const r = await api(useKeys ? '/api/readkeys' : '/api/read',
+                     {method:'POST', headers:{'Content-Type':'application/json'},
+                      body: useKeys ? JSON.stringify({keys: txt}) : '{}'});
   if(!r.started){ setBusy(false); alert('已有任务在运行'); return; }
   poll();
+}
+
+function syncKeyPanel(){
+  const on = document.getElementById('chkKeys').checked;
+  document.getElementById('keyPanel').hidden = !on;
+  if(on) document.getElementById('keyInput').focus();
 }
 
 async function doScan(){
@@ -476,7 +558,10 @@ async function doFormat(){
   if(!confirm(`⚠️ 制作空白卡\n\n这会清空卡上的全部数据，并把所有扇区密钥恢复成出厂值 FFFFFFFFFFFF。\n之后卡上的内容无法恢复（除非你有 dump）。\n\n目标卡 UID: ${target}\n\n确定继续？`)) return;
   setBusy(true);
   beginUI();
-  const r = await api('/api/format', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  // 勾了「已知密钥」就把密钥带上：加密扇区只有拿到正确密钥才抹得掉
+  const useKeys = document.getElementById('chkKeys').checked;
+  const body = useKeys ? JSON.stringify({keys: document.getElementById('keyInput').value}) : '{}';
+  const r = await api('/api/format', {method:'POST', headers:{'Content-Type':'application/json'}, body});
   if(!r.started){ setBusy(false); alert('已有任务在运行'); return; }
   poll();
 }
@@ -490,7 +575,7 @@ function invalidateCard(){
 }
 
 async function doWrite(){
-  if(!HAS_CARD){ alert('先点「读取并破解」，确认卡片结构之后再写入'); return; }
+  if(!HAS_CARD){ alert('先点「读取」，确认卡片结构之后再写入'); return; }
   const p = await api('/api/pickdump', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
   if(p && p.cancelled) return;
   if(!p || !p.path){ alert((p && p.error) || '没有选择 dump 文件'); return; }
@@ -501,11 +586,22 @@ async function doWrite(){
           '\n请换成与这张卡容量一致的 dump。');
     return;
   }
-  const target = document.getElementById('iUid').textContent;
+  const target = document.getElementById('iUid').textContent.trim();
   if(!confirm(`即将把\n${p.path}\n\n写入当前卡（UID: ${target}）\n同时会尝试写入 UID——只有魔术卡（CUID/FUID）能改，普通卡会被拒绝。\n\n确认继续？`)) return;
+  PENDING_WRITE = {path: p.path, expectedUid: target};
+  await submitWrite(false);
+}
+
+// 后端会先读卡、比对结构，并用 UID 判断卡片有没有被调换；
+// 调换时返回 swap_detected，由这里决定取消还是强制写入。
+async function submitWrite(force){
+  const w = PENDING_WRITE;
+  if(!w){ return; }
   setBusy(true);
   beginUI();
-  const body = JSON.stringify({file: p.path, write_uid: true, verify: document.getElementById('chkVerify').checked});
+  const body = JSON.stringify({file: w.path, write_uid: true,
+                               verify: document.getElementById('chkVerify').checked,
+                               expected_uid: w.expectedUid, force: !!force});
   const r = await api('/api/write', {method:'POST', headers:{'Content-Type':'application/json'}, body});
   if(!r.started){ setBusy(false); alert('已有任务在运行'); return; }
   poll();
